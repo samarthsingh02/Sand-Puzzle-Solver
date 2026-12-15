@@ -395,13 +395,30 @@ class Editor:
             if self.dragging_block and self.selected_block:
                 x, y = self.screen_to_grid(event.pos)
 
-                new_x = x - self.drag_offset[0]
-                new_y = y - self.drag_offset[1]
+                target_x = x - self.drag_offset[0]
+                target_y = y - self.drag_offset[1]
 
-                if self.board.can_place(
-                    self.selected_block, new_x, new_y
-                ):
-                    self.selected_block.move_to(new_x, new_y)
+                block = self.selected_block
+
+                # Move horizontally one cell at a time
+                while block.x != target_x:
+                    step = 1 if target_x > block.x else -1
+                    next_x = block.x + step
+
+                    if self.board.can_place(block, next_x, block.y):
+                        block.move_to(next_x, block.y)
+                    else:
+                        break
+
+                # Move vertically one cell at a time
+                while block.y != target_y:
+                    step = 1 if target_y > block.y else -1
+                    next_y = block.y + step
+
+                    if self.board.can_place(block, block.x, next_y):
+                        block.move_to(block.x, next_y)
+                    else:
+                        break
 
     def update_slider(self, mouse_x):
         slider_x = self.panel_x + 45
