@@ -154,7 +154,7 @@ class Solver:
 
     def solve_detailed(self, target_block, destination, max_states=None,
                        algorithm="astar", cancel_event=None,
-                       progress_callback=None, progress_interval=1000):
+                       progress_callback=None, progress_interval=5000):
         """Search until solved, exhausted, cancelled, or an optional cap hit.
 
         max_states=None means no artificial state-count limit. Status values:
@@ -228,8 +228,9 @@ class Solver:
                         return queued_state
                 return None
 
-            def push_state(state, priority):
-                h, blockers, blocked_cells = guidance(state)
+            def push_state(state, priority, blockers=0, blocked_cells=0):
+                # Guidance is calculated by the caller exactly once per
+                # improved state, then passed here for heap ordering.
                 heappush(frontier, (priority, blockers, blocked_cells,
                                     g_score[state], next(serial), state))
 
@@ -270,11 +271,12 @@ class Solver:
                     parents[next_state] = (state, move)
 
                     if algorithm == "astar":
-                        h, _, _ = guidance(next_state)
+                        h, blockers, blocked_cells = guidance(next_state)
                         # Primary key remains the admissible A* score. The
                         # obstacle terms only break ties between equally
                         # promising states; they never prune a state.
-                        push_state(next_state, tentative_cost + h)
+                        push_state(next_state, tentative_cost + h,
+                                   blockers, blocked_cells)
                     else:
                         push_state(next_state, 0)
 

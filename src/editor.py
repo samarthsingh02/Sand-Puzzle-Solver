@@ -39,6 +39,9 @@ class Editor:
         self.solver_result_queue = queue.Queue()
         self.solver_cancel_event = None
         self.solver_stats = None
+        # Progress is latest-value-only: the worker never floods the UI queue.
+        self.solver_progress_lock = threading.Lock()
+        self.solver_progress_latest = None
         self.solve_remove_mode = False
         self.home_dragging_block = False
         self.home_drag_block = None
@@ -953,6 +956,8 @@ class Editor:
             "algorithm": "astar", "explored": 0, "discovered": 1,
             "frontier": 1, "elapsed": 0.0, "states_per_second": 0.0
         }
+        with self.solver_progress_lock:
+            self.solver_progress_latest = None
         self.solution = None
         self.solve_message = "Searching without a fixed state limit..."
         target = self.solve_target
@@ -964,7 +969,10 @@ class Editor:
                 solver = Solver(self.board)
 
                 def report_progress(stats):
-                    self.solver_result_queue.put(("progress", stats))
+                    # Replace the previous snapshot instead of queueing every
+                    # update. The UI only needs the newest statistics.
+                    with self.solver_progress_lock:
+                        self.solver_progress_latest = stats
 
                 result = solver.solve_detailed(
                     target, destination,
@@ -983,21 +991,19 @@ class Editor:
         if not self.solver_running:
             return
 
-        latest_progress = None
         completed = None
         while True:
             try:
                 message_type, payload = self.solver_result_queue.get_nowait()
             except queue.Empty:
                 break
-
-            if message_type == "progress":
-                latest_progress = payload
-            elif message_type in ("done", "error"):
+            if message_type in ("done", "error"):
                 completed = (message_type, payload)
 
+        with self.solver_progress_lock:
+            latest_progress = self.solver_progress_latest
         if latest_progress is not None:
-            self.solver_stats = latest_progress
+            self.solver_stats = dict(latest_progress)
 
         if completed is None:
             elapsed = time.monotonic() - self.solver_started_at
