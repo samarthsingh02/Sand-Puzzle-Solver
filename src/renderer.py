@@ -4,19 +4,51 @@ import pygame
 
 class Renderer:
     def __init__(self, board, cell_size=65):
-        self.board = board
-        self.cell_size = cell_size
+        pygame.init()
 
+        self.board = board
         self.margin = 40
         self.sidebar_width = 280
 
+        # Get monitor dimensions
+        display_info = pygame.display.Info()
+        screen_width = display_info.current_w
+        screen_height = display_info.current_h
+
+        # Available space for the board
+        available_width = (
+                int(screen_width * 0.90)
+                - 2 * self.margin
+                - self.sidebar_width
+        )
+
+        available_height = (
+                int(screen_height * 0.85)
+                - 2 * self.margin
+        )
+
+        # Automatically scale cells to fit the board
+        self.cell_size = max(
+            18,
+            min(
+                cell_size,
+                available_width // board.width,
+                available_height // board.height
+            )
+        )
+
+        # Calculate window dimensions
         self.width = (
-                board.width * cell_size
+                board.width * self.cell_size
                 + 2 * self.margin
                 + self.sidebar_width
         )
 
-        self.height = board.height * cell_size + 2 * self.margin
+        # Keep enough vertical space for the editor controls
+        self.height = max(
+            795,
+            board.height * self.cell_size + 2 * self.margin
+        )
 
         self.background = (235, 235, 235)
         self.grid_color = (190, 190, 190)
@@ -30,8 +62,6 @@ class Renderer:
             "purple": (145, 75, 205),
             "pink": (220, 90, 180)
         }
-
-        pygame.init()
 
         self.screen = pygame.display.set_mode(
             (self.width, self.height)
