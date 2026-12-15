@@ -80,10 +80,13 @@ class Renderer:
         border_width = 3
 
         for block in self.board.blocks:
-            color = self.colors.get(
-                block.color,
-                (120, 120, 120)
-            )
+            if isinstance(block.color, (tuple, list)):
+                color = tuple(block.color)
+            else:
+                color = self.colors.get(
+                    block.color,
+                    (120, 120, 120)
+                )
 
             cells = set(block.get_cells())
 
