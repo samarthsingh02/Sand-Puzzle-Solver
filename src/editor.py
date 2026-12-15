@@ -1,4 +1,3 @@
-
 import pygame
 from blocks import Block
 from sand_container import SandContainer
@@ -37,6 +36,10 @@ class Editor:
         self.drag_offset = (0, 0)
         self.selected_container = None
         self.dragging_container = False
+        self.drawing_container = False
+        self.container_cells = set()
+        self.container_last_cell = None
+        self.container_drag_offset = (0, 0)
 
         self.cell_size = 30
         self.panel_x = (
@@ -69,28 +72,48 @@ class Editor:
 
     def get_container_at(self, x, y):
         for container in reversed(self.board.containers):
-            if container.get_position() == (x, y):
+            if (x, y) in container.get_cells():
                 return container
         return None
 
-    def can_place_container(self, x, y, ignore_container=None):
-        if not self.board.is_inside(x, y):
-            return False
+    def can_place_container(self, container, new_x, new_y):
+        return self.board.can_place_container(
+            container, new_x, new_y
+        )
 
-        if (x, y) in self.board.walls:
-            return False
+    def can_place_container_cell(self, x, y):
+        return self.board.is_inside(x, y) and not self.board.is_occupied(x, y) and not any(
+            (x, y) in c.get_cells() for c in self.board.containers
+        )
 
-        for block in self.board.blocks:
-            if (x, y) in block.get_cells():
-                return False
+    def create_container_from_cells(self):
+        if not self.container_cells:
+            return
 
-        for container in self.board.containers:
-            if container is ignore_container:
-                continue
-            if container.get_position() == (x, y):
-                return False
+        min_x = min(x for x, y in self.container_cells)
+        min_y = min(y for x, y in self.container_cells)
 
-        return True
+        shape = [
+            (x - min_x, y - min_y)
+            for x, y in self.container_cells
+        ]
+
+        container_id = max(
+            (c.container_id for c in self.board.containers),
+            default=0
+        ) + 1
+
+        container = SandContainer(
+            container_id,
+            tuple(self.color),
+            shape,
+            (min_x, min_y)
+        )
+
+        if self.board.add_container(container):
+            self.selected_container = container
+
+        self.container_cells.clear()
 
     def create_block(self):
         shape = self.get_shape()
@@ -455,21 +478,14 @@ class Editor:
                     if container:
                         self.selected_container = container
                         self.dragging_container = True
-                    else:
-                        if self.can_place_container(x, y):
-                            container_id = max(
-                                (c.container_id for c in self.board.containers),
-                                default=0
-                            ) + 1
-
-                            container = SandContainer(
-                                container_id,
-                                tuple(self.color),
-                                (x, y)
-                            )
-
-                            if self.board.add_container(container):
-                                self.selected_container = container
+                        self.container_drag_offset = (
+                            x - container.x,
+                            y - container.y
+                        )
+                    elif self.can_place_container_cell(x, y):
+                        self.drawing_container = True
+                        self.container_cells = {(x, y)}
+                        self.container_last_cell = (x, y)
 
                     return
 
@@ -512,6 +528,10 @@ class Editor:
                 self.dragging_block = False
                 self.dragging_slider = None
                 self.dragging_container = False
+                if self.drawing_container:
+                    self.create_container_from_cells()
+                self.drawing_container = False
+                self.container_last_cell = None
 
         elif event.type == pygame.MOUSEMOTION:
 
@@ -519,15 +539,32 @@ class Editor:
                 self.update_slider(event.pos[0])
                 return
 
+            if self.drawing_container:
+                x, y = self.screen_to_grid(event.pos)
+                last_x, last_y = self.container_last_cell
+
+                dx = x - last_x
+                dy = y - last_y
+                steps = max(abs(dx), abs(dy), 1)
+
+                for step in range(1, steps + 1):
+                    cell_x = round(last_x + dx * step / steps)
+                    cell_y = round(last_y + dy * step / steps)
+                    if self.can_place_container_cell(cell_x, cell_y):
+                        self.container_cells.add((cell_x, cell_y))
+
+                self.container_last_cell = (x, y)
+                return
+
             if self.dragging_container and self.selected_container:
                 x, y = self.screen_to_grid(event.pos)
+                target_x = x - self.container_drag_offset[0]
+                target_y = y - self.container_drag_offset[1]
 
-                if self.can_place_container(
-                        x, y,
-                        ignore_container=self.selected_container
+                if self.board.can_place_container(
+                    self.selected_container, target_x, target_y
                 ):
-                    self.selected_container.move_to(x, y)
-
+                    self.selected_container.move_to(target_x, target_y)
                 return
 
             if self.dragging_block and self.selected_block:

@@ -71,26 +71,51 @@ class Renderer:
         pygame.display.set_caption("Sand Puzzle Solver")
 
     def draw_grid(self):
-        for x, y in self.board.playable_cells:
+        cell_size = self.cell_size
+        margin = self.margin
+        playable = self.board.playable_cells
+
+        for x, y in playable:
             rect = pygame.Rect(
-                self.margin + x * self.cell_size,
-                self.margin + y * self.cell_size,
-                self.cell_size,
-                self.cell_size
+                margin + x * cell_size,
+                margin + y * cell_size,
+                cell_size,
+                cell_size
             )
+            pygame.draw.rect(self.screen, (248, 248, 248), rect)
+            pygame.draw.rect(self.screen, self.grid_color, rect, 1)
 
-            pygame.draw.rect(
-                self.screen,
-                (248, 248, 248),
-                rect
-            )
+        # Strong outline wherever the playable board meets a removed cell
+        # or the outside edge of the board.
+        boundary_color = (105, 105, 105)
+        boundary_width = 3
 
-            pygame.draw.rect(
-                self.screen,
-                self.grid_color,
-                rect,
-                1
-            )
+        for x, y in playable:
+            left = margin + x * cell_size
+            top = margin + y * cell_size
+            right = left + cell_size
+            bottom = top + cell_size
+
+            if (x, y - 1) not in playable:
+                pygame.draw.line(
+                    self.screen, boundary_color,
+                    (left, top), (right, top), boundary_width
+                )
+            if (x, y + 1) not in playable:
+                pygame.draw.line(
+                    self.screen, boundary_color,
+                    (left, bottom), (right, bottom), boundary_width
+                )
+            if (x - 1, y) not in playable:
+                pygame.draw.line(
+                    self.screen, boundary_color,
+                    (left, top), (left, bottom), boundary_width
+                )
+            if (x + 1, y) not in playable:
+                pygame.draw.line(
+                    self.screen, boundary_color,
+                    (right, top), (right, bottom), boundary_width
+                )
 
     def draw_walls(self):
         for x, y in self.board.walls:
@@ -189,44 +214,61 @@ class Renderer:
         self.draw_containers()
 
     def draw_containers(self):
+        border_color = (35, 35, 35)
+        border_width = 3
+
         for container in self.board.containers:
-            x, y = container.get_position()
+            cells = container.get_cells()
 
-            left = self.margin + x * self.cell_size
-            top = self.margin + y * self.cell_size
-
-            rect = pygame.Rect(
-                left + 5,
-                top + 5,
-                self.cell_size - 10,
-                self.cell_size - 10
-            )
-
-            pygame.draw.rect(
-                self.screen,
-                container.color,
-                rect,
-                border_radius=5
-            )
-
-            # Grain pattern
-            random.seed(container.container_id * 1000)
-
-            for _ in range(18):
-                gx = random.randint(rect.left + 3, rect.right - 3)
-                gy = random.randint(rect.top + 3, rect.bottom - 3)
-
-                pygame.draw.circle(
-                    self.screen,
-                    (35, 35, 35),
-                    (gx, gy),
-                    1
+            # Fill all cells belonging to this container.
+            for x, y in cells:
+                rect = pygame.Rect(
+                    self.margin + x * self.cell_size + 3,
+                    self.margin + y * self.cell_size + 3,
+                    self.cell_size - 6,
+                    self.cell_size - 6
+                )
+                pygame.draw.rect(
+                    self.screen, container.color,
+                    rect, border_radius=5
                 )
 
-            pygame.draw.rect(
-                self.screen,
-                (35, 35, 35),
-                rect,
-                2,
-                border_radius=5
-            )
+                # Stable grain texture; use a local RNG so drawing does not
+                # alter random state elsewhere in the program.
+                rng = random.Random(
+                    container.container_id * 1000 + y * self.board.width + x
+                )
+                for _ in range(max(5, self.cell_size // 2)):
+                    gx = rng.randint(rect.left + 2, rect.right - 2)
+                    gy = rng.randint(rect.top + 2, rect.bottom - 2)
+                    pygame.draw.circle(
+                        self.screen, (35, 35, 35), (gx, gy), 1
+                    )
+
+            # Draw only the outside boundary of the complete shape.
+            for x, y in cells:
+                left = self.margin + x * self.cell_size + 3
+                top = self.margin + y * self.cell_size + 3
+                right = left + self.cell_size - 6
+                bottom = top + self.cell_size - 6
+
+                if (x, y - 1) not in cells:
+                    pygame.draw.line(
+                        self.screen, border_color,
+                        (left, top), (right, top), border_width
+                    )
+                if (x, y + 1) not in cells:
+                    pygame.draw.line(
+                        self.screen, border_color,
+                        (left, bottom), (right, bottom), border_width
+                    )
+                if (x - 1, y) not in cells:
+                    pygame.draw.line(
+                        self.screen, border_color,
+                        (left, top), (left, bottom), border_width
+                    )
+                if (x + 1, y) not in cells:
+                    pygame.draw.line(
+                        self.screen, border_color,
+                        (right, top), (right, bottom), border_width
+                    )
