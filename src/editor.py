@@ -1,6 +1,8 @@
+
 import pygame
 from blocks import Block
 from sand_container import SandContainer
+from save_load import save_level_dialog, load_level_dialog
 
 
 class Editor:
@@ -170,7 +172,7 @@ class Editor:
         )
 
     def draw_ui(self):
-        font = pygame.font.SysFont("Arial", 18, bold=True)
+        font = pygame.font.SysFont("Arial", 16, bold=True)
         small_font = pygame.font.SysFont("Arial", 14)
 
         panel = pygame.Rect(
@@ -192,6 +194,12 @@ class Editor:
             self.screen.blit(surface, (self.panel_x + 10, y))
 
         heading("SHAPE DESIGNER", 10)
+
+        # Level file controls
+        self.save_button_rect = pygame.Rect(self.panel_x + 155, 10, 43, 25)
+        self.load_button_rect = pygame.Rect(self.panel_x + 202, 10, 41, 25)
+        self.draw_button(self.save_button_rect, "SAVE")
+        self.draw_button(self.load_button_rect, "LOAD")
 
         # Editing mode buttons
         mode_buttons = [
@@ -370,11 +378,45 @@ class Editor:
         )
 
 
+    def refresh_after_load(self):
+        self.selected_block = None
+        self.selected_container = None
+        self.dragging_block = False
+        self.dragging_container = False
+        self.drawing_container = False
+        self.container_cells.clear()
+        self.renderer.resize_for_board()
+        self.screen = self.renderer.screen
+        self.panel_x = (
+            self.renderer.margin
+            + self.board.width * self.renderer.cell_size
+            + 20
+        )
+
     def handle_event(self, event):
+
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_s and event.mod & pygame.KMOD_CTRL:
+                save_level_dialog(self.board)
+                return
+            if event.key == pygame.K_o and event.mod & pygame.KMOD_CTRL:
+                if load_level_dialog(self.board):
+                    self.refresh_after_load()
+                return
 
         if event.type == pygame.MOUSEBUTTONDOWN:
 
             mx, my = event.pos
+
+            # Level file controls
+            if event.button == 1:
+                if self.save_button_rect.collidepoint(event.pos):
+                    save_level_dialog(self.board)
+                    return
+                if self.load_button_rect.collidepoint(event.pos):
+                    if load_level_dialog(self.board):
+                        self.refresh_after_load()
+                    return
 
             # Editing mode selection
             if event.button == 1:

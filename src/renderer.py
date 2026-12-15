@@ -268,3 +268,37 @@ class Renderer:
                         self.screen, border_color,
                         (right, top), (right, bottom), border_width
                     )
+
+
+    def resize_for_board(self):
+        """Recalculate the window and cell size after loading another board."""
+        display_info = pygame.display.Info()
+        screen_width = display_info.current_w
+        screen_height = display_info.current_h
+
+        available_width = (
+            int(screen_width * 0.90)
+            - 2 * self.margin
+            - self.sidebar_width
+        )
+        available_height = int(screen_height * 0.85) - 2 * self.margin
+
+        self.cell_size = max(
+            18,
+            min(
+                65,
+                available_width // self.board.width,
+                available_height // self.board.height
+            )
+        )
+
+        self.width = (
+            self.board.width * self.cell_size
+            + 2 * self.margin
+            + self.sidebar_width
+        )
+        self.height = max(
+            795,
+            self.board.height * self.cell_size + 2 * self.margin
+        )
+        self.screen = pygame.display.set_mode((self.width, self.height))
