@@ -40,24 +40,25 @@ class Renderer:
         pygame.display.set_caption("Sand Puzzle Solver")
 
     def draw_grid(self):
-        for x in range(self.board.width + 1):
-            px = self.margin + x * self.cell_size
-
-            pygame.draw.line(
-                self.screen,
-                self.grid_color,
-                (px, self.margin),
-                (px, self.margin + self.board.height * self.cell_size)
+        for x, y in self.board.playable_cells:
+            rect = pygame.Rect(
+                self.margin + x * self.cell_size,
+                self.margin + y * self.cell_size,
+                self.cell_size,
+                self.cell_size
             )
 
-        for y in range(self.board.height + 1):
-            py = self.margin + y * self.cell_size
+            pygame.draw.rect(
+                self.screen,
+                (248, 248, 248),
+                rect
+            )
 
-            pygame.draw.line(
+            pygame.draw.rect(
                 self.screen,
                 self.grid_color,
-                (self.margin, py),
-                (self.margin + self.board.width * self.cell_size, py)
+                rect,
+                1
             )
 
     def draw_walls(self):
@@ -73,6 +74,13 @@ class Renderer:
                 self.screen,
                 self.wall_color,
                 rect
+            )
+
+            pygame.draw.rect(
+                self.screen,
+                (35, 35, 35),
+                rect,
+                2
             )
 
     def draw_blocks(self):
