@@ -216,41 +216,37 @@ class Renderer:
     def draw_containers(self):
         border_color = (35, 35, 35)
         border_width = 3
+        cell_size = self.cell_size
+        margin = self.margin
 
         for container in self.board.containers:
-            cells = container.get_cells()
+            cells = set(container.get_cells())
 
-            # Fill all cells belonging to this container.
+            # Fill each cell edge-to-edge so adjacent cells form one solid area.
             for x, y in cells:
-                rect = pygame.Rect(
-                    self.margin + x * self.cell_size + 3,
-                    self.margin + y * self.cell_size + 3,
-                    self.cell_size - 6,
-                    self.cell_size - 6
-                )
-                pygame.draw.rect(
-                    self.screen, container.color,
-                    rect, border_radius=5
-                )
+                left = margin + x * cell_size
+                top = margin + y * cell_size
+                rect = pygame.Rect(left, top, cell_size, cell_size)
+                pygame.draw.rect(self.screen, container.color, rect)
 
-                # Stable grain texture; use a local RNG so drawing does not
-                # alter random state elsewhere in the program.
+                # Add a stable grain texture without creating gaps between cells.
                 rng = random.Random(
-                    container.container_id * 1000 + y * self.board.width + x
+                    container.container_id * 100000
+                    + y * self.board.width + x
                 )
-                for _ in range(max(5, self.cell_size // 2)):
-                    gx = rng.randint(rect.left + 2, rect.right - 2)
-                    gy = rng.randint(rect.top + 2, rect.bottom - 2)
+                for _ in range(max(5, cell_size // 2)):
+                    gx = rng.randint(left + 2, left + cell_size - 3)
+                    gy = rng.randint(top + 2, top + cell_size - 3)
                     pygame.draw.circle(
                         self.screen, (35, 35, 35), (gx, gy), 1
                     )
 
-            # Draw only the outside boundary of the complete shape.
+            # Draw one continuous outline around the outside of the whole shape.
             for x, y in cells:
-                left = self.margin + x * self.cell_size + 3
-                top = self.margin + y * self.cell_size + 3
-                right = left + self.cell_size - 6
-                bottom = top + self.cell_size - 6
+                left = margin + x * cell_size
+                top = margin + y * cell_size
+                right = left + cell_size
+                bottom = top + cell_size
 
                 if (x, y - 1) not in cells:
                     pygame.draw.line(
