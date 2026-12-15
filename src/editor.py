@@ -29,6 +29,10 @@ class Editor:
         self.solve_destination = None
         self.solution = None
         self.solve_message = "Select a block on the board."
+        self.solve_remove_mode = False
+        self.home_dragging_block = False
+        self.home_drag_block = None
+        self.home_drag_offset = (0, 0)
         self.executing = False
         self.execution_index = 0
         self.execution_next_time = 0
@@ -748,19 +752,26 @@ class Editor:
         self.cancel_solve_rect = pygame.Rect(x, 320, 185, 32)
         self.draw_button(self.cancel_solve_rect, "CLEAR / RESET", (85, 85, 85))
 
-        write("RESULT", x, 375, use_font=font)
+        self.remove_blocks_rect = pygame.Rect(x, 365, 185, 32)
+        self.draw_button(
+            self.remove_blocks_rect,
+            "DONE REMOVING" if self.solve_remove_mode else "REMOVE BLOCKS",
+            (150, 85, 45) if self.solve_remove_mode else (85, 85, 85)
+        )
+
+        write("RESULT", x, 410, use_font=font)
         for i, line in enumerate(self.solve_message.split("\n")[:3]):
-            write(line[:30], x, 405 + i * 19,
+            write(line[:30], x, 440 + i * 19,
                   (35, 100, 55) if self.solution else (65, 65, 65))
 
         if self.solution:
-            write(f"Moves: {len(self.solution)}", x, 465)
-            write("Route preview:", x, 490)
+            write(f"Moves: {len(self.solution)}", x, 500)
+            write("Route preview:", x, 525)
             for i, move in enumerate(self.solution[:8]):
                 block_id, old_pos, new_pos = move
-                write(f"{i + 1}. B{block_id}: {old_pos} -> {new_pos}", x, 515 + i * 19)
+                write(f"{i + 1}. B{block_id}: {old_pos} -> {new_pos}", x, 550 + i * 19)
             if len(self.solution) > 8:
-                write(f"...and {len(self.solution) - 8} more", x, 515 + 8 * 19)
+                write(f"...and {len(self.solution) - 8} more", x, 550 + 8 * 19)
 
         self.back_button_rect = pygame.Rect(
             x, self.renderer.height - 55, 185, 32
@@ -826,6 +837,7 @@ class Editor:
         self.solve_destination = None
         self.executing = False
         self.execution_index = 0
+        self.solve_remove_mode = False
 
     def calculate_route(self):
         if self.solve_target is None:
@@ -905,6 +917,33 @@ class Editor:
         if self.cancel_solve_rect.collidepoint(event.pos):
             self.reset_solution()
             return
+        if self.remove_blocks_rect.collidepoint(event.pos):
+            self.solve_remove_mode = not self.solve_remove_mode
+            self.solve_message = (
+                "Click blocks to remove them. Select DONE REMOVING when finished."
+                if self.solve_remove_mode
+                else "Block removal finished. Select a target block."
+            )
+            if self.solve_remove_mode:
+                self.solve_target = None
+                self.solve_destination = None
+                self.solution = None
+                self.solve_stage = "target"
+            return
+
+        # In removal mode, clicking a block removes it from the puzzle.
+        if self.solve_remove_mode:
+            gx, gy = self.screen_to_grid(event.pos)
+            block = self.get_block_at(gx, gy)
+            if block is not None:
+                self.board.blocks.remove(block)
+                if block is self.solve_target:
+                    self.solve_target = None
+                self.solve_destination = None
+                self.solution = None
+                self.solve_stage = "target"
+                self.solve_message = f"Block {block.block_id} removed. Click another block or finish removing."
+            return
 
         # The board is the input: first click chooses a block, second chooses
         # the destination anchor (the block's top-left cell).
@@ -951,6 +990,42 @@ class Editor:
                             self.reset_solution()
                             self.screen_mode = "solve"
                         return
+
+                # Allow moving blocks directly on the main screen, without
+                # entering Edit mode. The same one-cell movement rules apply.
+                gx, gy = self.screen_to_grid(event.pos)
+                block = self.get_block_at(gx, gy)
+                if block is not None:
+                    self.home_dragging_block = True
+                    self.home_drag_block = block
+                    self.home_drag_offset = (gx - block.x, gy - block.y)
+                    return
+
+            elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+                self.home_dragging_block = False
+                self.home_drag_block = None
+
+            elif event.type == pygame.MOUSEMOTION and self.home_dragging_block and self.home_drag_block:
+                gx, gy = self.screen_to_grid(event.pos)
+                target_x = gx - self.home_drag_offset[0]
+                target_y = gy - self.home_drag_offset[1]
+                block = self.home_drag_block
+
+                while block.x != target_x:
+                    step = 1 if target_x > block.x else -1
+                    next_x = block.x + step
+                    if self.board.can_place(block, next_x, block.y):
+                        block.move_to(next_x, block.y)
+                    else:
+                        break
+
+                while block.y != target_y:
+                    step = 1 if target_y > block.y else -1
+                    next_y = block.y + step
+                    if self.board.can_place(block, block.x, next_y):
+                        block.move_to(block.x, next_y)
+                    else:
+                        break
             return
 
         if self.screen_mode == "solve":
