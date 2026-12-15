@@ -854,9 +854,11 @@ class Editor:
             write(f"Frontier: {stats.get('frontier', 0):,}", x, 525)
             write(f"Speed: {stats.get('states_per_second', 0):,.0f} states/sec", x, 545)
             write(f"Elapsed: {stats.get('elapsed', 0):.2f}s", x, 565)
+            write(f"Target distance: {stats.get('target_distance', 0)}", x, 585)
+            write(f"Path blockers: {stats.get('path_blockers', 0)}  Cells: {stats.get('blocked_cells', 0)}", x, 605)
 
         if self.solution:
-            route_y = 590 if self.solver_stats else 500
+            route_y = 635 if self.solver_stats else 500
             write(f"Moves: {len(self.solution)}", x, route_y)
             write("Route preview:", x, route_y + 24)
             for i, move in enumerate(self.solution[:5]):
@@ -952,7 +954,7 @@ class Editor:
             "frontier": 1, "elapsed": 0.0, "states_per_second": 0.0
         }
         self.solution = None
-        self.solve_message = "A* searching..."
+        self.solve_message = "Searching without a fixed state limit..."
         target = self.solve_target
         destination = self.solve_destination
         cancel_event = self.solver_cancel_event
@@ -966,7 +968,7 @@ class Editor:
 
                 result = solver.solve_detailed(
                     target, destination,
-                    max_states=500000,
+                    max_states=None,
                     algorithm="astar",
                     cancel_event=cancel_event,
                     progress_callback=report_progress
