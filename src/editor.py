@@ -25,9 +25,8 @@ class Editor:
 
         # Solver interface state.
         self.solve_target = None
-        self.destination_x = ""
-        self.destination_y = ""
-        self.active_coordinate = "x"
+        self.solve_stage = "target"  # target -> destination
+        self.solve_destination = None
         self.solution = None
         self.solve_message = "Select a block on the board."
         self.executing = False
@@ -524,12 +523,23 @@ class Editor:
                         0 <= y < self.board.height):
                     return
 
+                # Blocks can be selected and moved in every editing mode.
+                # A click on a block takes priority over the mode's empty-cell tool.
+                block = self.get_block_at(x, y)
+                if block:
+                    self.selected_block = block
+                    self.dragging_block = True
+                    self.drag_offset = (
+                        x - block.x,
+                        y - block.y
+                    )
+                    return
+
                 if self.mode == "wall":
                     if (x, y) in self.board.walls:
                         self.board.remove_wall(x, y)
                     else:
                         self.board.add_wall(x, y)
-
                     return
 
                 if self.mode == "board":
@@ -538,7 +548,6 @@ class Editor:
 
                 if self.mode == "container":
                     container = self.get_container_at(x, y)
-
                     if container:
                         self.selected_container = container
                         self.dragging_container = True
@@ -550,19 +559,7 @@ class Editor:
                         self.drawing_container = True
                         self.container_cells = {(x, y)}
                         self.container_last_cell = (x, y)
-
                     return
-
-                if self.mode == "select":
-                    block = self.get_block_at(x, y)
-
-                    if block:
-                        self.selected_block = block
-                        self.dragging_block = True
-                        self.drag_offset = (
-                            x - block.x,
-                            y - block.y
-                        )
 
 
             elif event.button == 3 and self.mode in ("select", "container"):
@@ -712,30 +709,35 @@ class Editor:
 
         x = self.panel_x + 15
         write("SOLVE PUZZLE", x, 20, use_font=font)
-        write("1. Click the target block on the board.", x, 65)
+
+        if self.solve_stage == "target":
+            write("STEP 1", x, 65, (35, 100, 55), font)
+            write("Click the block you want to move.", x, 95)
+        else:
+            write("STEP 2", x, 65, (35, 100, 55), font)
+            write("Click the destination cell.", x, 95)
+            write("This is the block's top-left anchor.", x, 117)
 
         if self.solve_target is None:
-            target_text = "Target: not selected"
+            write("Target: not selected", x, 155)
         else:
-            target_text = f"Target: Block {self.solve_target.block_id}"
-        write(target_text, x, 95)
+            write(f"Target: Block {self.solve_target.block_id}", x, 155)
 
-        write("2. Enter destination anchor:", x, 140)
-        self.solve_x_rect = pygame.Rect(x, 175, 85, 32)
-        self.solve_y_rect = pygame.Rect(x + 100, 175, 85, 32)
-        for rect, value, label, active in (
-            (self.solve_x_rect, self.destination_x, "X", self.active_coordinate == "x"),
-            (self.solve_y_rect, self.destination_y, "Y", self.active_coordinate == "y")
-        ):
-            pygame.draw.rect(self.screen, (250, 250, 250), rect, border_radius=5)
-            pygame.draw.rect(self.screen, (35, 130, 75) if active else (120, 120, 120), rect, 2, border_radius=5)
-            shown = value if value else label
-            write(shown, rect.x + 10, rect.y + 8)
+        if self.solve_destination is None:
+            destination_text = "Destination: not selected"
+        else:
+            destination_text = f"Destination: {self.solve_destination}"
+        write(destination_text, x, 180)
 
-        self.find_route_rect = pygame.Rect(x, 230, 185, 36)
-        self.draw_button(self.find_route_rect, "FIND ROUTE", (35, 130, 75))
+        self.find_route_rect = pygame.Rect(x, 220, 185, 36)
+        self.draw_button(
+            self.find_route_rect,
+            "FIND ROUTE",
+            (35, 130, 75) if self.solve_target and self.solve_destination else (120, 120, 120)
+        )
+        self.find_route_rect_active = bool(self.solve_target and self.solve_destination)
 
-        self.execute_route_rect = pygame.Rect(x, 280, 185, 36)
+        self.execute_route_rect = pygame.Rect(x, 270, 185, 36)
         self.draw_button(
             self.execute_route_rect,
             "EXECUTE ROUTE",
@@ -743,32 +745,29 @@ class Editor:
         )
         self.execute_route_rect_active = bool(self.solution) and not self.executing
 
-        self.cancel_solve_rect = pygame.Rect(x, 330, 185, 32)
+        self.cancel_solve_rect = pygame.Rect(x, 320, 185, 32)
         self.draw_button(self.cancel_solve_rect, "CLEAR / RESET", (85, 85, 85))
 
-        write("RESULT", x, 390, use_font=font)
-        message_lines = self.solve_message.split("\n")
-        for i, line in enumerate(message_lines[:3]):
-            write(line[:30], x, 420 + i * 19, (35, 100, 55) if self.solution else (65, 65, 65))
+        write("RESULT", x, 375, use_font=font)
+        for i, line in enumerate(self.solve_message.split("\n")[:3]):
+            write(line[:30], x, 405 + i * 19,
+                  (35, 100, 55) if self.solution else (65, 65, 65))
 
         if self.solution:
-            write(f"Moves: {len(self.solution)}", x, 485)
-            write("Route preview:", x, 510)
+            write(f"Moves: {len(self.solution)}", x, 465)
+            write("Route preview:", x, 490)
             for i, move in enumerate(self.solution[:8]):
                 block_id, old_pos, new_pos = move
-                write(
-                    f"{i + 1}. B{block_id}: {old_pos} -> {new_pos}",
-                    x, 535 + i * 20
-                )
+                write(f"{i + 1}. B{block_id}: {old_pos} -> {new_pos}", x, 515 + i * 19)
             if len(self.solution) > 8:
-                write(f"...and {len(self.solution) - 8} more", x, 535 + 8 * 20)
+                write(f"...and {len(self.solution) - 8} more", x, 515 + 8 * 19)
 
         self.back_button_rect = pygame.Rect(
             x, self.renderer.height - 55, 185, 32
         )
         self.draw_button(self.back_button_rect, "BACK TO MENU")
 
-        # Highlight the selected target block on the board.
+        # Outline the target block.
         if self.solve_target is not None:
             for cell_x, cell_y in self.solve_target.get_cells():
                 rect = pygame.Rect(
@@ -778,6 +777,33 @@ class Editor:
                     self.renderer.cell_size - 4
                 )
                 pygame.draw.rect(self.screen, (20, 20, 20), rect, 3, border_radius=8)
+
+        # Show the chosen destination as a translucent-style outline.
+        if self.solve_target is not None and self.solve_destination is not None:
+            dx, dy = self.solve_destination
+            for ox, oy in self.solve_target.shape:
+                rect = pygame.Rect(
+                    self.renderer.margin + (dx + ox) * self.renderer.cell_size + 4,
+                    self.renderer.margin + (dy + oy) * self.renderer.cell_size + 4,
+                    self.renderer.cell_size - 8,
+                    self.renderer.cell_size - 8
+                )
+                pygame.draw.rect(self.screen, (35, 150, 75), rect, 3, border_radius=6)
+
+        # While choosing a destination, preview the block under the mouse.
+        if self.solve_stage == "destination" and self.solve_target is not None:
+            gx, gy = self.screen_to_grid(pygame.mouse.get_pos())
+            if 0 <= gx < self.board.width and 0 <= gy < self.board.height:
+                for ox, oy in self.solve_target.shape:
+                    px, py = gx + ox, gy + oy
+                    if 0 <= px < self.board.width and 0 <= py < self.board.height:
+                        rect = pygame.Rect(
+                            self.renderer.margin + px * self.renderer.cell_size + 5,
+                            self.renderer.margin + py * self.renderer.cell_size + 5,
+                            self.renderer.cell_size - 10,
+                            self.renderer.cell_size - 10
+                        )
+                        pygame.draw.rect(self.screen, (35, 130, 75), rect, 2, border_radius=5)
 
     def draw_ui(self):
         self.screen = self.renderer.screen
@@ -794,10 +820,10 @@ class Editor:
 
     def reset_solution(self):
         self.solution = None
-        self.solve_message = "Select a block on the board."
-        self.destination_x = ""
-        self.destination_y = ""
+        self.solve_message = "Click the block you want to move."
         self.solve_target = None
+        self.solve_stage = "target"
+        self.solve_destination = None
         self.executing = False
         self.execution_index = 0
 
@@ -805,13 +831,12 @@ class Editor:
         if self.solve_target is None:
             self.solve_message = "Select a target block first."
             return
-        if not self.destination_x or not self.destination_y:
-            self.solve_message = "Enter both X and Y coordinates."
+        if self.solve_destination is None:
+            self.solve_message = "Click a destination cell first."
             return
         try:
-            destination = (int(self.destination_x), int(self.destination_y))
             solver = Solver(self.board)
-            self.solution = solver.solve(self.solve_target, destination)
+            self.solution = solver.solve(self.solve_target, self.solve_destination)
             if self.solution is None:
                 self.solve_message = "No route found, or search limit reached."
             elif not self.solution:
@@ -857,29 +882,10 @@ class Editor:
         self.execution_next_time = now + 180
 
     def handle_solve_event(self, event):
-        if event.type == pygame.KEYDOWN:
-            if event.key == pygame.K_ESCAPE:
-                self.screen_mode = "home"
-                self.executing = False
-                return
-            if event.key == pygame.K_TAB:
-                self.active_coordinate = "y" if self.active_coordinate == "x" else "x"
-                return
-            if event.key == pygame.K_BACKSPACE:
-                if self.active_coordinate == "x":
-                    self.destination_x = self.destination_x[:-1]
-                else:
-                    self.destination_y = self.destination_y[:-1]
-                return
-            if event.key == pygame.K_RETURN:
-                self.calculate_route()
-                return
-            if event.unicode.isdigit() or (event.unicode == "-" and not (self.destination_x if self.active_coordinate == "x" else self.destination_y)):
-                if self.active_coordinate == "x":
-                    self.destination_x += event.unicode
-                else:
-                    self.destination_y += event.unicode
-                return
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            self.screen_mode = "home"
+            self.executing = False
+            return
 
         if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1:
             return
@@ -888,30 +894,40 @@ class Editor:
             self.screen_mode = "home"
             self.executing = False
             return
-        if self.solve_x_rect.collidepoint(event.pos):
-            self.active_coordinate = "x"
-            return
-        if self.solve_y_rect.collidepoint(event.pos):
-            self.active_coordinate = "y"
-            return
         if self.find_route_rect.collidepoint(event.pos):
-            self.calculate_route()
+            if self.find_route_rect_active:
+                self.calculate_route()
             return
-        if self.execute_route_rect.collidepoint(event.pos) and self.execute_route_rect_active:
-            self.start_execution()
+        if self.execute_route_rect.collidepoint(event.pos):
+            if self.execute_route_rect_active:
+                self.start_execution()
             return
         if self.cancel_solve_rect.collidepoint(event.pos):
             self.reset_solution()
             return
 
-        # A click on the board selects the block to solve.
+        # The board is the input: first click chooses a block, second chooses
+        # the destination anchor (the block's top-left cell).
         gx, gy = self.screen_to_grid(event.pos)
-        if 0 <= gx < self.board.width and 0 <= gy < self.board.height:
+        if not (0 <= gx < self.board.width and 0 <= gy < self.board.height):
+            return
+
+        if self.solve_stage == "target":
             block = self.get_block_at(gx, gy)
-            if block:
+            if block is not None:
                 self.solve_target = block
+                self.solve_destination = None
                 self.solution = None
-                self.solve_message = f"Block {block.block_id} selected."
+                self.solve_stage = "destination"
+                self.solve_message = f"Block {block.block_id} selected. Click its destination."
+            else:
+                self.solve_message = "Click directly on a block."
+            return
+
+        if self.solve_stage == "destination":
+            self.solve_destination = (gx, gy)
+            self.solution = None
+            self.solve_message = f"Destination selected: ({gx}, {gy}). Find the route."
 
     def handle_event(self, event):
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
