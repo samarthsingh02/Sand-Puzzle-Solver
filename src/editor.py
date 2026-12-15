@@ -1,6 +1,7 @@
 
 import pygame
 from blocks import Block
+from sand_container import SandContainer
 
 
 class Editor:
@@ -34,6 +35,8 @@ class Editor:
         self.selected_block = None
         self.dragging_block = False
         self.drag_offset = (0, 0)
+        self.selected_container = None
+        self.dragging_container = False
 
         self.cell_size = 30
         self.panel_x = (
@@ -63,6 +66,31 @@ class Editor:
             for x in range(self.shape_size)
             if self.shape_grid[y][x]
         ]
+
+    def get_container_at(self, x, y):
+        for container in reversed(self.board.containers):
+            if container.get_position() == (x, y):
+                return container
+        return None
+
+    def can_place_container(self, x, y, ignore_container=None):
+        if not self.board.is_inside(x, y):
+            return False
+
+        if (x, y) in self.board.walls:
+            return False
+
+        for block in self.board.blocks:
+            if (x, y) in block.get_cells():
+                return False
+
+        for container in self.board.containers:
+            if container is ignore_container:
+                continue
+            if container.get_position() == (x, y):
+                return False
+
+        return True
 
     def create_block(self):
         shape = self.get_shape()
@@ -144,9 +172,10 @@ class Editor:
 
         # Editing mode buttons
         mode_buttons = [
-            ("select", "SELECT", 68),
-            ("wall", "WALL", 68),
-            ("board", "BOARD", 80)
+            ("select", "SELECT", 55),
+            ("wall", "WALL", 45),
+            ("board", "BOARD", 58),
+            ("container", "SAND", 50)
         ]
 
         button_x = self.panel_x + 10
@@ -327,9 +356,10 @@ class Editor:
             # Editing mode selection
             if event.button == 1:
                 mode_buttons = [
-                    ("select", 68),
-                    ("wall", 68),
-                    ("board", 80)
+                    ("select", 55),
+                    ("wall", 45),
+                    ("board", 58),
+                    ("container", 50)
                 ]
 
                 button_x = self.panel_x + 10
@@ -419,6 +449,30 @@ class Editor:
                     self.board.toggle_cell(x, y)
                     return
 
+                if self.mode == "container":
+                    container = self.get_container_at(x, y)
+
+                    if container:
+                        self.selected_container = container
+                        self.dragging_container = True
+                    else:
+                        if self.can_place_container(x, y):
+                            container_id = max(
+                                (c.container_id for c in self.board.containers),
+                                default=0
+                            ) + 1
+
+                            container = SandContainer(
+                                container_id,
+                                tuple(self.color),
+                                (x, y)
+                            )
+
+                            if self.board.add_container(container):
+                                self.selected_container = container
+
+                    return
+
                 if self.mode == "select":
                     block = self.get_block_at(x, y)
 
@@ -430,26 +484,50 @@ class Editor:
                             y - block.y
                         )
 
-            elif event.button == 3 and self.mode == "select":
+
+            elif event.button == 3 and self.mode in ("select", "container"):
                 x, y = self.screen_to_grid(event.pos)
-                block = self.get_block_at(x, y)
 
-                if block:
-                    self.board.blocks.remove(block)
+                if self.mode == "container":
+                    container = self.get_container_at(x, y)
 
-                    if block == self.selected_block:
-                        self.selected_block = None
+                    if container:
+                        self.board.remove_container(container)
+
+                        if container == self.selected_container:
+                            self.selected_container = None
+
+                else:
+                    block = self.get_block_at(x, y)
+
+                    if block:
+                        self.board.blocks.remove(block)
+
+                        if block == self.selected_block:
+                            self.selected_block = None
 
 
         elif event.type == pygame.MOUSEBUTTONUP:
             if event.button == 1:
                 self.dragging_block = False
                 self.dragging_slider = None
+                self.dragging_container = False
 
         elif event.type == pygame.MOUSEMOTION:
 
             if self.dragging_slider is not None:
                 self.update_slider(event.pos[0])
+                return
+
+            if self.dragging_container and self.selected_container:
+                x, y = self.screen_to_grid(event.pos)
+
+                if self.can_place_container(
+                        x, y,
+                        ignore_container=self.selected_container
+                ):
+                    self.selected_container.move_to(x, y)
+
                 return
 
             if self.dragging_block and self.selected_block:
