@@ -1,6 +1,9 @@
 
 import pygame
 import sys
+import threading
+import queue
+import time
 from pathlib import Path
 
 # solver.py is kept in the project root, one folder above src/.
@@ -19,6 +22,8 @@ class Editor:
         self.renderer = renderer
         self.screen = renderer.screen
         self.mode = "select"
+        self.edit_setup_width = board.width
+        self.edit_setup_height = board.height
 
         # Application screen: home, edit, or solve.
         self.screen_mode = "home"
@@ -29,6 +34,9 @@ class Editor:
         self.solve_destination = None
         self.solution = None
         self.solve_message = "Select a block on the board."
+        self.solver_running = False
+        self.solver_started_at = 0.0
+        self.solver_result_queue = queue.Queue()
         self.solve_remove_mode = False
         self.home_dragging_block = False
         self.home_drag_block = None
@@ -195,6 +203,75 @@ class Editor:
             surface,
             surface.get_rect(center=rect.center)
         )
+
+    def draw_edit_setup_ui(self):
+        self.draw_panel_background()
+        title_font = pygame.font.SysFont("Arial", 20, bold=True)
+        font = pygame.font.SysFont("Arial", 16)
+        x = self.panel_x + 18
+        self.screen.blit(title_font.render("BOARD SIZE", True, (35, 35, 35)), (x, 35))
+        self.screen.blit(font.render("Set the dimensions before editing the level.", True, (65, 65, 65)), (x, 75))
+
+        self.screen.blit(font.render("Width", True, (35, 35, 35)), (x, 145))
+        self.edit_width_minus = pygame.Rect(x, 175, 38, 34)
+        self.edit_width_plus = pygame.Rect(x + 150, 175, 38, 34)
+        self.edit_width_value = pygame.Rect(x + 48, 175, 94, 34)
+        self.draw_button(self.edit_width_minus, "-")
+        self.draw_button(self.edit_width_plus, "+")
+        pygame.draw.rect(self.screen, (245, 245, 245), self.edit_width_value, border_radius=5)
+        self.screen.blit(font.render(str(self.edit_setup_width), True, (35, 35, 35)),
+                         font.render(str(self.edit_setup_width), True, (35, 35, 35)).get_rect(center=self.edit_width_value.center))
+
+        self.screen.blit(font.render("Height", True, (35, 35, 35)), (x, 235))
+        self.edit_height_minus = pygame.Rect(x, 265, 38, 34)
+        self.edit_height_plus = pygame.Rect(x + 150, 265, 38, 34)
+        self.edit_height_value = pygame.Rect(x + 48, 265, 94, 34)
+        self.draw_button(self.edit_height_minus, "-")
+        self.draw_button(self.edit_height_plus, "+")
+        pygame.draw.rect(self.screen, (245, 245, 245), self.edit_height_value, border_radius=5)
+        value_surface = font.render(str(self.edit_setup_height), True, (35, 35, 35))
+        self.screen.blit(value_surface, value_surface.get_rect(center=self.edit_height_value.center))
+
+        self.apply_board_size_rect = pygame.Rect(x, 335, 188, 40)
+        self.draw_button(self.apply_board_size_rect, "START EDITING", (35, 130, 75))
+        self.setup_back_rect = pygame.Rect(x, 390, 188, 34)
+        self.draw_button(self.setup_back_rect, "BACK TO MENU")
+
+    def apply_board_dimensions(self):
+        # Preserve a loaded level when the dimensions have not changed.
+        dimensions_changed = (
+            self.board.width != self.edit_setup_width
+            or self.board.height != self.edit_setup_height
+        )
+        self.board.width = self.edit_setup_width
+        self.board.height = self.edit_setup_height
+        if dimensions_changed:
+            # A different size starts a fresh level so objects cannot be left outside it.
+            self.board.blocks.clear()
+            self.board.walls.clear()
+            if hasattr(self.board, "containers"):
+                self.board.containers.clear()
+            if hasattr(self.board, "playable_cells"):
+                self.board.playable_cells = {
+                    (x, y) for y in range(self.board.height)
+                    for x in range(self.board.width)
+                }
+
+        # Recalculate the display dimensions and cell size for the new board.
+        if hasattr(self.renderer, "resize_for_board"):
+            self.renderer.resize_for_board()
+        else:
+            info = pygame.display.Info()
+            available_w = int(info.current_w * 0.90) - 2 * self.renderer.margin - self.renderer.sidebar_width
+            available_h = int(info.current_h * 0.85) - 2 * self.renderer.margin
+            self.renderer.cell_size = max(18, min(65, available_w // self.board.width,
+                                                  available_h // self.board.height))
+            self.renderer.width = self.board.width * self.renderer.cell_size + 2 * self.renderer.margin + self.renderer.sidebar_width
+            self.renderer.height = max(795, self.board.height * self.renderer.cell_size + 2 * self.renderer.margin)
+            self.renderer.screen = pygame.display.set_mode((self.renderer.width, self.renderer.height))
+        self.screen = self.renderer.screen
+        self.panel_x = self.renderer.margin + self.board.width * self.renderer.cell_size + 20
+        self.screen_mode = "edit"
 
     def draw_editor_ui(self):
         font = pygame.font.SysFont("Arial", 16, bold=True)
@@ -736,10 +813,10 @@ class Editor:
         self.find_route_rect = pygame.Rect(x, 220, 185, 36)
         self.draw_button(
             self.find_route_rect,
-            "FIND ROUTE",
-            (35, 130, 75) if self.solve_target and self.solve_destination else (120, 120, 120)
+            "SEARCHING..." if self.solver_running else "FIND ROUTE",
+            (120, 120, 120) if self.solver_running else ((35, 130, 75) if self.solve_target and self.solve_destination else (120, 120, 120))
         )
-        self.find_route_rect_active = bool(self.solve_target and self.solve_destination)
+        self.find_route_rect_active = bool(self.solve_target and self.solve_destination) and not self.solver_running
 
         self.execute_route_rect = pygame.Rect(x, 270, 185, 36)
         self.draw_button(
@@ -820,6 +897,8 @@ class Editor:
         self.screen = self.renderer.screen
         if self.screen_mode == "home":
             self.draw_home_ui()
+        elif self.screen_mode == "edit_setup":
+            self.draw_edit_setup_ui()
         elif self.screen_mode == "edit":
             self.draw_editor_ui()
             self.back_button_rect = pygame.Rect(
@@ -840,27 +919,55 @@ class Editor:
         self.solve_remove_mode = False
 
     def calculate_route(self):
+        if self.solver_running:
+            return
         if self.solve_target is None:
             self.solve_message = "Select a target block first."
             return
         if self.solve_destination is None:
             self.solve_message = "Click a destination cell first."
             return
+
+        # Run the search away from Pygame's event loop so the window remains responsive.
+        self.solver_running = True
+        self.solver_started_at = time.monotonic()
+        self.solution = None
+        self.solve_message = "Searching... 0.0 seconds elapsed"
+        target = self.solve_target
+        destination = self.solve_destination
+
+        def worker():
+            try:
+                solver = Solver(self.board)
+                result = solver.solve(target, destination)
+                self.solver_result_queue.put(("success", result))
+            except Exception as error:
+                self.solver_result_queue.put(("error", str(error)))
+
+        threading.Thread(target=worker, daemon=True, name="PuzzleSolver").start()
+
+    def poll_solver(self):
+        if not self.solver_running:
+            return
         try:
-            solver = Solver(self.board)
-            self.solution = solver.solve(self.solve_target, self.solve_destination)
-            if self.solution is None:
+            result_type, result = self.solver_result_queue.get_nowait()
+        except queue.Empty:
+            elapsed = time.monotonic() - self.solver_started_at
+            self.solve_message = f"Searching... {elapsed:.1f} seconds elapsed"
+            return
+
+        self.solver_running = False
+        if result_type == "error":
+            self.solution = None
+            self.solve_message = f"Solver error: {result}"
+        else:
+            self.solution = result
+            if result is None:
                 self.solve_message = "No route found, or search limit reached."
-            elif not self.solution:
+            elif not result:
                 self.solve_message = "Block is already at destination."
             else:
-                self.solve_message = "Route found. Board unchanged."
-        except ValueError as error:
-            self.solution = None
-            self.solve_message = str(error)
-        except Exception as error:
-            self.solution = None
-            self.solve_message = f"Solver error: {error}"
+                self.solve_message = f"Route found in {time.monotonic() - self.solver_started_at:.1f}s. Board unchanged."
 
     def start_execution(self):
         if not self.solution or self.executing:
@@ -871,6 +978,7 @@ class Editor:
         self.solve_message = "Executing route..."
 
     def update(self):
+        self.poll_solver()
         if not self.executing:
             return
         now = pygame.time.get_ticks()
@@ -903,8 +1011,11 @@ class Editor:
             return
 
         if self.back_button_rect.collidepoint(event.pos):
-            self.screen_mode = "home"
-            self.executing = False
+            if not self.solver_running:
+                self.screen_mode = "home"
+                self.executing = False
+            return
+        if self.solver_running:
             return
         if self.find_route_rect.collidepoint(event.pos):
             if self.find_route_rect_active:
@@ -970,9 +1081,10 @@ class Editor:
 
     def handle_event(self, event):
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
-            if self.screen_mode in ("edit", "solve"):
-                self.screen_mode = "home"
-                self.executing = False
+            if self.screen_mode in ("edit", "edit_setup", "solve"):
+                if not self.solver_running:
+                    self.screen_mode = "home"
+                    self.executing = False
                 return
 
         if self.screen_mode == "home":
@@ -985,7 +1097,9 @@ class Editor:
                         elif action == "save":
                             save_level_dialog(self.board)
                         elif action == "edit":
-                            self.screen_mode = "edit"
+                            self.edit_setup_width = self.board.width
+                            self.edit_setup_height = self.board.height
+                            self.screen_mode = "edit_setup"
                         elif action == "solve":
                             self.reset_solution()
                             self.screen_mode = "solve"
@@ -1030,6 +1144,22 @@ class Editor:
 
         if self.screen_mode == "solve":
             self.handle_solve_event(event)
+            return
+
+        if self.screen_mode == "edit_setup":
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if self.edit_width_minus.collidepoint(event.pos):
+                    self.edit_setup_width = max(2, self.edit_setup_width - 1)
+                elif self.edit_width_plus.collidepoint(event.pos):
+                    self.edit_setup_width = min(30, self.edit_setup_width + 1)
+                elif self.edit_height_minus.collidepoint(event.pos):
+                    self.edit_setup_height = max(2, self.edit_setup_height - 1)
+                elif self.edit_height_plus.collidepoint(event.pos):
+                    self.edit_setup_height = min(30, self.edit_setup_height + 1)
+                elif self.apply_board_size_rect.collidepoint(event.pos):
+                    self.apply_board_dimensions()
+                elif self.setup_back_rect.collidepoint(event.pos):
+                    self.screen_mode = "home"
             return
 
         if self.screen_mode == "edit":
