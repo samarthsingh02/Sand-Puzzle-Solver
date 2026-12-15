@@ -1,0 +1,61 @@
+
+class Board:
+    def __init__(self, width=7, height=11):
+        self.width = width
+        self.height = height
+
+        # Static obstacles
+        self.walls = set()
+
+        # Movable trays
+        self.blocks = []
+
+    def is_inside(self, x, y):
+        return 0 <= x < self.width and 0 <= y < self.height
+
+    def is_occupied(self, x, y, ignore_block=None):
+        if (x, y) in self.walls:
+            return True
+
+        for block in self.blocks:
+            if block is ignore_block:
+                continue
+
+            if (x, y) in block.get_cells():
+                return True
+
+        return False
+
+    def can_place(self, block, new_x, new_y):
+        for dx, dy in block.shape:
+            x = new_x + dx
+            y = new_y + dy
+
+            if not self.is_inside(x, y):
+                return False
+
+            if self.is_occupied(x, y, ignore_block=block):
+                return False
+
+        return True
+
+    def add_block(self, block):
+        if self.can_place(block, block.x, block.y):
+            self.blocks.append(block)
+            return True
+
+        return False
+
+    def add_wall(self, x, y):
+        if not self.is_inside(x, y):
+            return False
+
+        if self.is_occupied(x, y):
+            return False
+
+        self.walls.add((x, y))
+        return True
+
+    def reset(self):
+        self.blocks.clear()
+        self.walls.clear()
