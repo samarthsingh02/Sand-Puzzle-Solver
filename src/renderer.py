@@ -185,3 +185,47 @@ class Renderer:
         self.draw_grid()
         self.draw_walls()
         self.draw_blocks()
+        self.draw_containers()
+
+    def draw_containers(self):
+        for container in self.board.containers:
+            x, y = container.get_position()
+
+            left = self.margin + x * self.cell_size
+            top = self.margin + y * self.cell_size
+
+            rect = pygame.Rect(
+                left + 5,
+                top + 5,
+                self.cell_size - 10,
+                self.cell_size - 10
+            )
+
+            pygame.draw.rect(
+                self.screen,
+                container.color,
+                rect,
+                border_radius=5
+            )
+
+            # Grain pattern
+            random.seed(container.container_id * 1000)
+
+            for _ in range(18):
+                gx = random.randint(rect.left + 3, rect.right - 3)
+                gy = random.randint(rect.top + 3, rect.bottom - 3)
+
+                pygame.draw.circle(
+                    self.screen,
+                    (35, 35, 35),
+                    (gx, gy),
+                    1
+                )
+
+            pygame.draw.rect(
+                self.screen,
+                (35, 35, 35),
+                rect,
+                2,
+                border_radius=5
+            )

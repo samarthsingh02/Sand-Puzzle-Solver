@@ -3,6 +3,7 @@ class Board:
     def __init__(self, width=7, height=11):
         self.width = width
         self.height = height
+        self.containers = []
 
         # Every cell is playable initially
         self.playable_cells = {
@@ -101,3 +102,23 @@ class Board:
             for y in range(self.height)
             for x in range(self.width)
         }
+        self.containers.clear()
+
+    def add_container(self, container):
+        x, y = container.get_position()
+
+        if not self.is_inside(x, y):
+            return False
+
+        if any(c.get_position() == (x, y) for c in self.containers):
+            return False
+
+        self.containers.append(container)
+        return True
+
+    def remove_container(self, container):
+        if container in self.containers:
+            self.containers.remove(container)
+            return True
+
+        return False
