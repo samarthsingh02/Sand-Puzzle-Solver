@@ -788,13 +788,22 @@ class Editor:
         font = pygame.font.SysFont("Arial", 19, bold=True)
         small = pygame.font.SysFont("Arial", 15)
         panel_right = self.renderer.width - 25
-        button_width = max(190, min(300, panel_right - self.panel_x - 30))
+
+        panel_width = panel_right - self.panel_x
+
+        controls_width = min(320, max(240, panel_width * 0.34))
+        result_gap = 25
+
+        button_width = int(controls_width - 36)
 
         def write(text, x, y, color=(35, 35, 35), use_font=small):
             surface = use_font.render(str(text), True, color)
             self.screen.blit(surface, (x, y))
 
         x = self.panel_x + 18
+        controls_x = x
+        result_x = x + controls_width + result_gap
+        result_width = panel_right - result_x - 18
         write("SOLVE PUZZLE", x, 20, use_font=font)
         write("STEP 1 — SELECT TARGET" if self.solve_stage == "target"
               else "STEP 2 — SELECT DESTINATION", x, 62, (35, 100, 55), font)
@@ -844,13 +853,15 @@ class Editor:
               else "Block rules remain active for this solve session.", x, 472,
               (65, 85, 105))
 
-        write("RESULT", x, 510, use_font=font)
+        # Results occupy their own column and start near the top instead of
+        # leaving a large unused area above them.
+        write("RESULT", result_x, 62, use_font=font)
         msg_color = (35, 100, 55) if self.solution else (65, 65, 65)
         message_lines = self.solve_message.splitlines() or [""]
-        for i, line in enumerate(message_lines[:2]):
-            write(line[:100], x, 538 + i * 19, msg_color)
+        for i, line in enumerate(message_lines[:3]):
+            write(line[:140], result_x, 92 + i * 20, msg_color)
 
-        stats_y = 580
+        stats_y = 165
         if self.solver_stats:
             stats = self.solver_stats
             stat_lines = [
@@ -861,12 +872,16 @@ class Editor:
                 f"Path blockers: {stats.get('path_blockers', 0)}    Dependency pressure: {stats.get('dependency_pressure', 0)}",
             ]
             for i, line in enumerate(stat_lines):
-                write(line, x, stats_y + i * 20)
+                write(line, result_x, stats_y + i * 20)
             stats_y += len(stat_lines) * 20 + 8
 
         # The route preview is clipped and scrollable so long solutions never
         # push controls off-screen or disappear below the window.
-        self.route_view_rect = pygame.Rect(x, stats_y, panel_right - x, max(40, self.renderer.height - stats_y - 72))
+        self.route_view_rect = pygame.Rect(
+            result_x,
+            stats_y,
+            result_width,
+            max(40, self.renderer.height - stats_y - 72))
         pygame.draw.rect(self.screen, (205, 205, 205), self.route_view_rect, border_radius=5)
         old_clip = self.screen.get_clip()
         self.screen.set_clip(self.route_view_rect)
@@ -885,7 +900,7 @@ class Editor:
         max_scroll = max(0, len(route_lines) * line_height - self.route_view_rect.height)
         self.solve_scroll = max(0, min(self.solve_scroll, max_scroll))
         for i, line in enumerate(route_lines):
-            write(line, x + 10, stats_y + 8 + i * line_height - self.solve_scroll)
+            write(line, result_x + 10, stats_y + 8 + i * line_height - self.solve_scroll)
         self.screen.set_clip(old_clip)
         self.back_button_rect = pygame.Rect(x, self.renderer.height - 48, button_width, 32)
         self.draw_button(self.back_button_rect, "BACK TO MENU")

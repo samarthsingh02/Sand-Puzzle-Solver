@@ -49,25 +49,40 @@ class Renderer:
         self.panel_x = self.margin + self.board.width * self.cell_size + 20
 
     def draw_grid(self):
-        for x in range(self.board.width + 1):
-            px = self.margin + x * self.cell_size
+        # Only playable cells receive a fill and grid line. Removed cells stay
+        # the same colour as the background, without the distracting X marks.
+        playable = getattr(self.board, "playable_cells", None)
+        if playable is None:
+            playable = {
+                (x, y)
+                for y in range(self.board.height)
+                for x in range(self.board.width)
+            }
 
-            pygame.draw.line(
-                self.screen,
-                self.grid_color,
-                (px, self.margin),
-                (px, self.margin + self.board.height * self.cell_size)
-            )
+        cell = self.cell_size
+        margin = self.margin
+        cell_fill = (245, 245, 245)
+        boundary_color = (95, 95, 95)
 
-        for y in range(self.board.height + 1):
-            py = self.margin + y * self.cell_size
+        for x, y in playable:
+            rect = pygame.Rect(margin + x * cell, margin + y * cell, cell, cell)
+            pygame.draw.rect(self.screen, cell_fill, rect)
+            pygame.draw.rect(self.screen, self.grid_color, rect, 1)
 
-            pygame.draw.line(
-                self.screen,
-                self.grid_color,
-                (self.margin, py),
-                (self.margin + self.board.width * self.cell_size, py)
-            )
+        # Draw a strong outline around the actual irregular board boundary.
+        for x, y in playable:
+            left = margin + x * cell
+            top = margin + y * cell
+            right = left + cell
+            bottom = top + cell
+            if (x, y - 1) not in playable:
+                pygame.draw.line(self.screen, boundary_color, (left, top), (right, top), 3)
+            if (x, y + 1) not in playable:
+                pygame.draw.line(self.screen, boundary_color, (left, bottom), (right, bottom), 3)
+            if (x - 1, y) not in playable:
+                pygame.draw.line(self.screen, boundary_color, (left, top), (left, bottom), 3)
+            if (x + 1, y) not in playable:
+                pygame.draw.line(self.screen, boundary_color, (right, top), (right, bottom), 3)
 
     def draw_walls(self):
         for x, y in self.board.walls:
@@ -77,12 +92,49 @@ class Renderer:
                 self.cell_size,
                 self.cell_size
             )
+            pygame.draw.rect(self.screen, self.wall_color, rect)
+            pygame.draw.rect(self.screen, (30, 30, 30), rect, 3)
 
-            pygame.draw.rect(
-                self.screen,
-                self.wall_color,
-                rect
-            )
+    def draw_containers(self):
+        # Containers are fixed obstacles, drawn with a sand-like grain texture
+        # and one continuous outline around each complete irregular shape.
+        import random
+
+        cell = self.cell_size
+        margin = self.margin
+        border_color = (35, 35, 35)
+
+        for container in getattr(self.board, "containers", []):
+            cells = set(container.get_cells())
+            color = tuple(container.color)
+
+            for x, y in cells:
+                left = margin + x * cell
+                top = margin + y * cell
+                rect = pygame.Rect(left, top, cell, cell)
+                pygame.draw.rect(self.screen, color, rect)
+
+                rng = random.Random(
+                    container.container_id * 100000 + y * self.board.width + x
+                )
+                for _ in range(max(5, cell // 2)):
+                    gx = rng.randint(left + 2, left + cell - 3)
+                    gy = rng.randint(top + 2, top + cell - 3)
+                    pygame.draw.circle(self.screen, (35, 35, 35), (gx, gy), 1)
+
+            for x, y in cells:
+                left = margin + x * cell
+                top = margin + y * cell
+                right = left + cell
+                bottom = top + cell
+                if (x, y - 1) not in cells:
+                    pygame.draw.line(self.screen, border_color, (left, top), (right, top), 3)
+                if (x, y + 1) not in cells:
+                    pygame.draw.line(self.screen, border_color, (left, bottom), (right, bottom), 3)
+                if (x - 1, y) not in cells:
+                    pygame.draw.line(self.screen, border_color, (left, top), (left, bottom), 3)
+                if (x + 1, y) not in cells:
+                    pygame.draw.line(self.screen, border_color, (right, top), (right, bottom), 3)
 
     def draw_blocks(self):
         border_color = (45, 45, 45)
@@ -154,5 +206,6 @@ class Renderer:
         self.screen.fill(self.background)
 
         self.draw_grid()
+        self.draw_containers()
         self.draw_walls()
         self.draw_blocks()
