@@ -1,8 +1,16 @@
 
 import pygame
+import sys
+from pathlib import Path
+
+# solver.py is kept in the project root, one folder above src/.
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 from blocks import Block
 from sand_container import SandContainer
 from save_load import save_level_dialog, load_level_dialog
+from solver import Solver
 
 
 class Editor:
@@ -11,6 +19,20 @@ class Editor:
         self.renderer = renderer
         self.screen = renderer.screen
         self.mode = "select"
+
+        # Application screen: home, edit, or solve.
+        self.screen_mode = "home"
+
+        # Solver interface state.
+        self.solve_target = None
+        self.destination_x = ""
+        self.destination_y = ""
+        self.active_coordinate = "x"
+        self.solution = None
+        self.solve_message = "Select a block on the board."
+        self.executing = False
+        self.execution_index = 0
+        self.execution_next_time = 0
 
         # Shape designer
         self.shape_size = 5
@@ -171,7 +193,7 @@ class Editor:
             surface.get_rect(center=rect.center)
         )
 
-    def draw_ui(self):
+    def draw_editor_ui(self):
         font = pygame.font.SysFont("Arial", 16, bold=True)
         small_font = pygame.font.SysFont("Arial", 14)
 
@@ -393,7 +415,7 @@ class Editor:
             + 20
         )
 
-    def handle_event(self, event):
+    def handle_editor_event(self, event):
 
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_s and event.mod & pygame.KMOD_CTRL:
@@ -648,3 +670,281 @@ class Editor:
         self.color[self.dragging_slider] = max(
             0, min(255, value)
         )
+
+
+    # ------------------------------------------------------------------
+    # Main menu and solver interface
+    # ------------------------------------------------------------------
+
+    def draw_panel_background(self):
+        panel = pygame.Rect(
+            self.panel_x, 10,
+            self.renderer.sidebar_width - 30,
+            self.renderer.height - 20
+        )
+        pygame.draw.rect(self.screen, (215, 215, 215), panel, border_radius=10)
+
+    def draw_home_ui(self):
+        self.draw_panel_background()
+        title_font = pygame.font.SysFont("Arial", 24, bold=True)
+        subtitle_font = pygame.font.SysFont("Arial", 14)
+        title = title_font.render("PUZZLE MENU", True, (35, 35, 35))
+        self.screen.blit(title, (self.panel_x + 18, 35))
+        subtitle = subtitle_font.render("Choose an action", True, (75, 75, 75))
+        self.screen.blit(subtitle, (self.panel_x + 18, 70))
+
+        x = self.panel_x + 18
+        width = self.renderer.sidebar_width - 66
+        self.home_buttons = {}
+        for label, y in (("LOAD", 125), ("SAVE", 185), ("EDIT", 245), ("SOLVE", 305)):
+            rect = pygame.Rect(x, y, width, 42)
+            self.home_buttons[label.lower()] = rect
+            color = (35, 130, 75) if label == "SOLVE" else (65, 65, 65)
+            self.draw_button(rect, label, color)
+
+    def draw_solve_ui(self):
+        self.draw_panel_background()
+        font = pygame.font.SysFont("Arial", 17, bold=True)
+        small = pygame.font.SysFont("Arial", 14)
+
+        def write(text, x, y, color=(35, 35, 35), use_font=small):
+            self.screen.blit(use_font.render(text, True, color), (x, y))
+
+        x = self.panel_x + 15
+        write("SOLVE PUZZLE", x, 20, use_font=font)
+        write("1. Click the target block on the board.", x, 65)
+
+        if self.solve_target is None:
+            target_text = "Target: not selected"
+        else:
+            target_text = f"Target: Block {self.solve_target.block_id}"
+        write(target_text, x, 95)
+
+        write("2. Enter destination anchor:", x, 140)
+        self.solve_x_rect = pygame.Rect(x, 175, 85, 32)
+        self.solve_y_rect = pygame.Rect(x + 100, 175, 85, 32)
+        for rect, value, label, active in (
+            (self.solve_x_rect, self.destination_x, "X", self.active_coordinate == "x"),
+            (self.solve_y_rect, self.destination_y, "Y", self.active_coordinate == "y")
+        ):
+            pygame.draw.rect(self.screen, (250, 250, 250), rect, border_radius=5)
+            pygame.draw.rect(self.screen, (35, 130, 75) if active else (120, 120, 120), rect, 2, border_radius=5)
+            shown = value if value else label
+            write(shown, rect.x + 10, rect.y + 8)
+
+        self.find_route_rect = pygame.Rect(x, 230, 185, 36)
+        self.draw_button(self.find_route_rect, "FIND ROUTE", (35, 130, 75))
+
+        self.execute_route_rect = pygame.Rect(x, 280, 185, 36)
+        self.draw_button(
+            self.execute_route_rect,
+            "EXECUTE ROUTE",
+            (55, 100, 160) if self.solution and not self.executing else (120, 120, 120)
+        )
+        self.execute_route_rect_active = bool(self.solution) and not self.executing
+
+        self.cancel_solve_rect = pygame.Rect(x, 330, 185, 32)
+        self.draw_button(self.cancel_solve_rect, "CLEAR / RESET", (85, 85, 85))
+
+        write("RESULT", x, 390, use_font=font)
+        message_lines = self.solve_message.split("\n")
+        for i, line in enumerate(message_lines[:3]):
+            write(line[:30], x, 420 + i * 19, (35, 100, 55) if self.solution else (65, 65, 65))
+
+        if self.solution:
+            write(f"Moves: {len(self.solution)}", x, 485)
+            write("Route preview:", x, 510)
+            for i, move in enumerate(self.solution[:8]):
+                block_id, old_pos, new_pos = move
+                write(
+                    f"{i + 1}. B{block_id}: {old_pos} -> {new_pos}",
+                    x, 535 + i * 20
+                )
+            if len(self.solution) > 8:
+                write(f"...and {len(self.solution) - 8} more", x, 535 + 8 * 20)
+
+        self.back_button_rect = pygame.Rect(
+            x, self.renderer.height - 55, 185, 32
+        )
+        self.draw_button(self.back_button_rect, "BACK TO MENU")
+
+        # Highlight the selected target block on the board.
+        if self.solve_target is not None:
+            for cell_x, cell_y in self.solve_target.get_cells():
+                rect = pygame.Rect(
+                    self.renderer.margin + cell_x * self.renderer.cell_size + 2,
+                    self.renderer.margin + cell_y * self.renderer.cell_size + 2,
+                    self.renderer.cell_size - 4,
+                    self.renderer.cell_size - 4
+                )
+                pygame.draw.rect(self.screen, (20, 20, 20), rect, 3, border_radius=8)
+
+    def draw_ui(self):
+        self.screen = self.renderer.screen
+        if self.screen_mode == "home":
+            self.draw_home_ui()
+        elif self.screen_mode == "edit":
+            self.draw_editor_ui()
+            self.back_button_rect = pygame.Rect(
+                self.panel_x + 15, self.renderer.height - 90, 200, 30
+            )
+            self.draw_button(self.back_button_rect, "BACK TO MENU")
+        elif self.screen_mode == "solve":
+            self.draw_solve_ui()
+
+    def reset_solution(self):
+        self.solution = None
+        self.solve_message = "Select a block on the board."
+        self.destination_x = ""
+        self.destination_y = ""
+        self.solve_target = None
+        self.executing = False
+        self.execution_index = 0
+
+    def calculate_route(self):
+        if self.solve_target is None:
+            self.solve_message = "Select a target block first."
+            return
+        if not self.destination_x or not self.destination_y:
+            self.solve_message = "Enter both X and Y coordinates."
+            return
+        try:
+            destination = (int(self.destination_x), int(self.destination_y))
+            solver = Solver(self.board)
+            self.solution = solver.solve(self.solve_target, destination)
+            if self.solution is None:
+                self.solve_message = "No route found, or search limit reached."
+            elif not self.solution:
+                self.solve_message = "Block is already at destination."
+            else:
+                self.solve_message = "Route found. Board unchanged."
+        except ValueError as error:
+            self.solution = None
+            self.solve_message = str(error)
+        except Exception as error:
+            self.solution = None
+            self.solve_message = f"Solver error: {error}"
+
+    def start_execution(self):
+        if not self.solution or self.executing:
+            return
+        self.executing = True
+        self.execution_index = 0
+        self.execution_next_time = pygame.time.get_ticks()
+        self.solve_message = "Executing route..."
+
+    def update(self):
+        if not self.executing:
+            return
+        now = pygame.time.get_ticks()
+        if now < self.execution_next_time:
+            return
+        if self.execution_index >= len(self.solution):
+            self.executing = False
+            self.solve_message = "Route executed successfully."
+            self.solution = None
+            return
+
+        block_id, old_position, new_position = self.solution[self.execution_index]
+        block = next((b for b in self.board.blocks if b.block_id == block_id), None)
+        if block is None or (block.x, block.y) != old_position:
+            self.executing = False
+            self.solve_message = "Execution stopped: board no longer matches route."
+            return
+
+        block.move_to(*new_position)
+        self.execution_index += 1
+        self.execution_next_time = now + 180
+
+    def handle_solve_event(self, event):
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE:
+                self.screen_mode = "home"
+                self.executing = False
+                return
+            if event.key == pygame.K_TAB:
+                self.active_coordinate = "y" if self.active_coordinate == "x" else "x"
+                return
+            if event.key == pygame.K_BACKSPACE:
+                if self.active_coordinate == "x":
+                    self.destination_x = self.destination_x[:-1]
+                else:
+                    self.destination_y = self.destination_y[:-1]
+                return
+            if event.key == pygame.K_RETURN:
+                self.calculate_route()
+                return
+            if event.unicode.isdigit() or (event.unicode == "-" and not (self.destination_x if self.active_coordinate == "x" else self.destination_y)):
+                if self.active_coordinate == "x":
+                    self.destination_x += event.unicode
+                else:
+                    self.destination_y += event.unicode
+                return
+
+        if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1:
+            return
+
+        if self.back_button_rect.collidepoint(event.pos):
+            self.screen_mode = "home"
+            self.executing = False
+            return
+        if self.solve_x_rect.collidepoint(event.pos):
+            self.active_coordinate = "x"
+            return
+        if self.solve_y_rect.collidepoint(event.pos):
+            self.active_coordinate = "y"
+            return
+        if self.find_route_rect.collidepoint(event.pos):
+            self.calculate_route()
+            return
+        if self.execute_route_rect.collidepoint(event.pos) and self.execute_route_rect_active:
+            self.start_execution()
+            return
+        if self.cancel_solve_rect.collidepoint(event.pos):
+            self.reset_solution()
+            return
+
+        # A click on the board selects the block to solve.
+        gx, gy = self.screen_to_grid(event.pos)
+        if 0 <= gx < self.board.width and 0 <= gy < self.board.height:
+            block = self.get_block_at(gx, gy)
+            if block:
+                self.solve_target = block
+                self.solution = None
+                self.solve_message = f"Block {block.block_id} selected."
+
+    def handle_event(self, event):
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            if self.screen_mode in ("edit", "solve"):
+                self.screen_mode = "home"
+                self.executing = False
+                return
+
+        if self.screen_mode == "home":
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for action, rect in self.home_buttons.items():
+                    if rect.collidepoint(event.pos):
+                        if action == "load":
+                            if load_level_dialog(self.board):
+                                self.refresh_after_load()
+                        elif action == "save":
+                            save_level_dialog(self.board)
+                        elif action == "edit":
+                            self.screen_mode = "edit"
+                        elif action == "solve":
+                            self.reset_solution()
+                            self.screen_mode = "solve"
+                        return
+            return
+
+        if self.screen_mode == "solve":
+            self.handle_solve_event(event)
+            return
+
+        if self.screen_mode == "edit":
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if self.back_button_rect.collidepoint(event.pos):
+                    self.screen_mode = "home"
+                    return
+            self.handle_editor_event(event)
+

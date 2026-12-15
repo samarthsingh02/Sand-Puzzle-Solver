@@ -18,3 +18,5 @@ Thumbs.db
 *.log
 
 levels/
+
+test_solver.py

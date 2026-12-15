@@ -1,4 +1,3 @@
-
 import pygame
 
 from board import Board
@@ -17,11 +16,13 @@ def main():
 
     while running:
         for event in pygame.event.get():
-
             if event.type == pygame.QUIT:
                 running = False
+            else:
+                editor.handle_event(event)
 
-            editor.handle_event(event)
+        # Advances a calculated route when the user chooses Execute.
+        editor.update()
 
         renderer.draw()
         editor.draw_ui()
