@@ -8,7 +8,14 @@ class Renderer:
         self.cell_size = cell_size
 
         self.margin = 40
-        self.width = board.width * cell_size + 2 * self.margin
+        self.sidebar_width = 280
+
+        self.width = (
+                board.width * cell_size
+                + 2 * self.margin
+                + self.sidebar_width
+        )
+
         self.height = board.height * cell_size + 2 * self.margin
 
         self.background = (235, 235, 235)
@@ -137,5 +144,3 @@ class Renderer:
         self.draw_grid()
         self.draw_walls()
         self.draw_blocks()
-
-        pygame.display.flip()

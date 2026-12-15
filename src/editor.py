@@ -1,18 +1,45 @@
 
 import pygame
+from blocks import Block
 
 
 class Editor:
     def __init__(self, board, renderer):
         self.board = board
         self.renderer = renderer
+        self.screen = renderer.screen
 
+        # Shape designer
+        self.shape_size = 5
+        self.shape_grid = [
+            [False for _ in range(self.shape_size)]
+            for _ in range(self.shape_size)
+        ]
+
+        # Colour
+        self.color = [32, 173, 97]
+        self.palette = [
+            (32, 173, 97),
+            (40, 117, 223),
+            (227, 76, 89),
+            (242, 189, 24),
+            (150, 80, 210),
+            (220, 97, 189),
+            (100, 100, 100),
+            (240, 240, 240)
+        ]
+
+        self.dragging_slider = None
         self.selected_block = None
-        self.dragging = False
+        self.dragging_block = False
         self.drag_offset = (0, 0)
 
-        self.placing_shape = None
-        self.placing_color = "green"
+        self.cell_size = 30
+        self.panel_x = (
+            renderer.margin
+            + board.width * renderer.cell_size
+            + 20
+        )
 
     def screen_to_grid(self, position):
         mx, my = position
@@ -26,43 +53,326 @@ class Editor:
         for block in reversed(self.board.blocks):
             if (x, y) in block.get_cells():
                 return block
-
         return None
+
+    def get_shape(self):
+        return [
+            (x, y)
+            for y in range(self.shape_size)
+            for x in range(self.shape_size)
+            if self.shape_grid[y][x]
+        ]
+
+    def create_block(self):
+        shape = self.get_shape()
+
+        if not shape:
+            return
+
+        # Normalize the shape so its top-left cell is (0, 0)
+        min_x = min(x for x, y in shape)
+        min_y = min(y for x, y in shape)
+
+        shape = [
+            (x - min_x, y - min_y)
+            for x, y in shape
+        ]
+
+        block_id = max(
+            (b.block_id for b in self.board.blocks),
+            default=0
+        ) + 1
+
+        block = Block(
+            block_id,
+            tuple(self.color),
+            shape,
+            (0, 0)
+        )
+
+        if self.board.can_place(block, 0, 0):
+            self.board.add_block(block)
+            self.selected_block = block
+
+        else:
+            # Find the first available position
+            for y in range(self.board.height):
+                for x in range(self.board.width):
+                    if self.board.can_place(block, x, y):
+                        block.move_to(x, y)
+                        self.board.add_block(block)
+                        self.selected_block = block
+                        return
+
+    def draw_button(self, rect, text, color=(65, 65, 65)):
+        pygame.draw.rect(
+            self.screen, color, rect, border_radius=6
+        )
+
+        font = pygame.font.SysFont("Arial", 17)
+        surface = font.render(text, True, (255, 255, 255))
+
+        self.screen.blit(
+            surface,
+            surface.get_rect(center=rect.center)
+        )
+
+    def draw_ui(self):
+        font = pygame.font.SysFont("Arial", 18, bold=True)
+        small_font = pygame.font.SysFont("Arial", 14)
+
+        panel = pygame.Rect(
+            self.panel_x,
+            10,
+            self.renderer.sidebar_width - 30,
+            self.renderer.height - 20
+        )
+
+        pygame.draw.rect(
+            self.screen,
+            (215, 215, 215),
+            panel,
+            border_radius=10
+        )
+
+        def heading(text, y):
+            surface = font.render(text, True, (35, 35, 35))
+            self.screen.blit(surface, (self.panel_x + 10, y))
+
+        heading("SHAPE DESIGNER", 25)
+
+        # Shape grid
+        grid_x = self.panel_x + 20
+        grid_y = 65
+        cell = self.cell_size
+
+        for y in range(self.shape_size):
+            for x in range(self.shape_size):
+                rect = pygame.Rect(
+                    grid_x + x * cell,
+                    grid_y + y * cell,
+                    cell - 2,
+                    cell - 2
+                )
+
+                color = (
+                    tuple(self.color)
+                    if self.shape_grid[y][x]
+                    else (245, 245, 245)
+                )
+
+                pygame.draw.rect(
+                    self.screen, color, rect, border_radius=3
+                )
+
+                pygame.draw.rect(
+                    self.screen, (100, 100, 100), rect, 1,
+                    border_radius=3
+                )
+
+        # Clear shape button
+        self.draw_button(
+            pygame.Rect(self.panel_x + 15, 225, 200, 32),
+            "Clear Shape"
+        )
+
+        heading("COLOUR PALETTE", 275)
+
+        # Preset colour buttons
+        for i, color in enumerate(self.palette):
+            x = self.panel_x + 15 + (i % 4) * 48
+            y = 310 + (i // 4) * 42
+
+            rect = pygame.Rect(x, y, 36, 30)
+
+            pygame.draw.rect(
+                self.screen, color, rect, border_radius=5
+            )
+
+            if tuple(self.color) == color:
+                pygame.draw.rect(
+                    self.screen, (20, 20, 20), rect, 3,
+                    border_radius=5
+                )
+
+        heading("CUSTOM RGB", 400)
+
+        # RGB sliders
+        slider_x = self.panel_x + 45
+        slider_width = 155
+
+        for i, (name, color) in enumerate([
+            ("R", (220, 60, 60)),
+            ("G", (60, 180, 60)),
+            ("B", (60, 100, 220))
+        ]):
+            y = 445 + i * 48
+
+            value = self.color[i]
+
+            self.screen.blit(
+                small_font.render(name, True, (30, 30, 30)),
+                (self.panel_x + 15, y - 7)
+            )
+
+            pygame.draw.line(
+                self.screen,
+                (130, 130, 130),
+                (slider_x, y),
+                (slider_x + slider_width, y),
+                5
+            )
+
+            knob_x = slider_x + int(
+                value / 255 * slider_width
+            )
+
+            pygame.draw.circle(
+                self.screen, color, (knob_x, y), 9
+            )
+
+            self.screen.blit(
+                small_font.render(str(value), True, (30, 30, 30)),
+                (slider_x + slider_width + 8, y - 8)
+            )
+
+        # Colour preview
+        pygame.draw.rect(
+            self.screen,
+            tuple(self.color),
+            (self.panel_x + 15, 600, 200, 35),
+            border_radius=5
+        )
+
+
+        # Block preview - positioned relative to window height
+        preview_heading_y = self.renderer.height - 135
+        preview_y = self.renderer.height - 105
+        preview_cell = 12
+
+        heading("BLOCK PREVIEW", preview_heading_y)
+
+        shape = self.get_shape()
+
+        if shape:
+            min_x = min(x for x, y in shape)
+            min_y = min(y for x, y in shape)
+
+            for x, y in shape:
+                px = self.panel_x + 70 + (x - min_x) * preview_cell
+                py = preview_y + (y - min_y) * preview_cell
+
+                rect = pygame.Rect(
+                    px, py, preview_cell - 1, preview_cell - 1
+                )
+
+                pygame.draw.rect(
+                    self.screen,
+                    tuple(self.color),
+                    rect,
+                    border_radius=2
+                )
+
+                pygame.draw.rect(
+                    self.screen,
+                    (35, 35, 35),
+                    rect,
+                    1,
+                    border_radius=2
+                )
+
+        # Create button - always near the bottom
+        self.create_button_rect = pygame.Rect(
+            self.panel_x + 15,
+            self.renderer.height - 48,
+            200,
+            36
+        )
+
+        self.draw_button(
+            self.create_button_rect,
+            "CREATE BLOCK",
+            (35, 130, 75)
+        )
+
 
     def handle_event(self, event):
 
         if event.type == pygame.MOUSEBUTTONDOWN:
 
-            x, y = self.screen_to_grid(event.pos)
+            mx, my = event.pos
 
+            # Shape grid
+            grid_x = self.panel_x + 20
+            grid_y = 65
+
+            if (
+                event.button == 1
+                and grid_x <= mx < grid_x + 5 * self.cell_size
+                and grid_y <= my < grid_y + 5 * self.cell_size
+            ):
+                x = (mx - grid_x) // self.cell_size
+                y = (my - grid_y) // self.cell_size
+
+                self.shape_grid[y][x] = not self.shape_grid[y][x]
+                return
+
+            # Clear shape
+            if (
+                event.button == 1
+                and self.panel_x + 15 <= mx <= self.panel_x + 215
+                and 225 <= my <= 257
+            ):
+                self.shape_grid = [
+                    [False] * 5 for _ in range(5)
+                ]
+                return
+
+            # Palette
             if event.button == 1:
+                for i, color in enumerate(self.palette):
+                    x = self.panel_x + 15 + (i % 4) * 48
+                    y = 310 + (i // 4) * 42
 
+                    if pygame.Rect(x, y, 36, 30).collidepoint(event.pos):
+                        self.color = list(color)
+                        return
+
+            # RGB slider interaction
+            if event.button == 1:
+                slider_x = self.panel_x + 45
+
+                for i in range(3):
+                    y = 445 + i * 48
+
+                    if abs(my - y) <= 12 and slider_x - 5 <= mx <= slider_x + 160:
+                        self.dragging_slider = i
+                        self.update_slider(mx)
+                        return
+
+            # Create block
+            if (
+                    event.button == 1
+                    and self.create_button_rect.collidepoint(event.pos)
+            ):
+                self.create_block()
+                return
+
+            # Board interaction
+            if event.button == 1:
+                x, y = self.screen_to_grid(event.pos)
                 block = self.get_block_at(x, y)
 
                 if block:
                     self.selected_block = block
-                    self.dragging = True
-
+                    self.dragging_block = True
                     self.drag_offset = (
                         x - block.x,
                         y - block.y
                     )
 
-                elif self.placing_shape and self.board.is_inside(x, y):
-
-                    from blocks import Block
-
-                    block = Block(
-                        len(self.board.blocks) + 1,
-                        self.placing_color,
-                        self.placing_shape,
-                        (x, y)
-                    )
-
-                    self.board.add_block(block)
-
             elif event.button == 3:
-
+                x, y = self.screen_to_grid(event.pos)
                 block = self.get_block_at(x, y)
 
                 if block:
@@ -72,26 +382,35 @@ class Editor:
                         self.selected_block = None
 
         elif event.type == pygame.MOUSEBUTTONUP:
-
             if event.button == 1:
-                self.dragging = False
+                self.dragging_block = False
+                self.dragging_slider = None
 
         elif event.type == pygame.MOUSEMOTION:
 
-            if self.dragging and self.selected_block:
+            if self.dragging_slider is not None:
+                self.update_slider(event.pos[0])
+                return
 
+            if self.dragging_block and self.selected_block:
                 x, y = self.screen_to_grid(event.pos)
 
                 new_x = x - self.drag_offset[0]
                 new_y = y - self.drag_offset[1]
 
                 if self.board.can_place(
-                    self.selected_block,
-                    new_x,
-                    new_y
+                    self.selected_block, new_x, new_y
                 ):
                     self.selected_block.move_to(new_x, new_y)
 
-    def set_placing_shape(self, shape, color="green"):
-        self.placing_shape = shape
-        self.placing_color = color
+    def update_slider(self, mouse_x):
+        slider_x = self.panel_x + 45
+        slider_width = 155
+
+        value = int(
+            (mouse_x - slider_x) / slider_width * 255
+        )
+
+        self.color[self.dragging_slider] = max(
+            0, min(255, value)
+        )
