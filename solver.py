@@ -143,18 +143,22 @@ class Solver:
         return min(candidates) if candidates else (0, 0)
 
     def solve(self, target_block, destination, max_states=None,
-              algorithm="astar", cancel_event=None, progress_callback=None):
+              algorithm="astar", cancel_event=None, progress_callback=None,
+              frozen_block_ids=None, return_positions=None):
         """Compatibility API: return a move list, or None if not solved."""
         result = self.solve_detailed(
             target_block, destination, max_states=max_states,
             algorithm=algorithm, cancel_event=cancel_event,
-            progress_callback=progress_callback
+            progress_callback=progress_callback,
+            frozen_block_ids=frozen_block_ids,
+            return_positions=return_positions
         )
         return result["moves"] if result["status"] == "solved" else None
 
     def solve_detailed(self, target_block, destination, max_states=None,
                        algorithm="astar", cancel_event=None,
-                       progress_callback=None, progress_interval=5000):
+                       progress_callback=None, progress_interval=5000,
+                       frozen_block_ids=None, return_positions=None):
         """Search until solved, exhausted, cancelled, or an optional cap hit.
 
         max_states=None means no artificial state-count limit. Status values:
@@ -170,6 +174,24 @@ class Solver:
         if target_index is None:
             raise ValueError("Target block was not found.")
         destination = tuple(destination)
+        frozen_block_ids = set(frozen_block_ids or ())
+        return_positions = dict(return_positions or {})
+        id_to_index = {block_id: i for i, block_id in enumerate(self.block_ids)}
+        unknown_ids = (frozen_block_ids | set(return_positions)) - set(id_to_index)
+        if unknown_ids:
+            raise ValueError(f"Constraint references missing block IDs: {sorted(unknown_ids)}")
+        frozen_indices = {id_to_index[block_id] for block_id in frozen_block_ids}
+        return_indices = {
+            id_to_index[block_id]: tuple(position)
+            for block_id, position in return_positions.items()
+        }
+        if target_index in frozen_indices:
+            raise ValueError("The target block is frozen and cannot be moved.")
+        if target_index in return_indices and return_indices[target_index] != destination:
+            raise ValueError("The target cannot have a return-to-start rule when its destination differs from its starting position.")
+        for index, required_position in return_indices.items():
+            if required_position not in self.valid_positions[index]:
+                raise ValueError(f"Block {self.block_ids[index]} cannot return to its required position.")
         if destination not in self.valid_positions[target_index]:
             raise ValueError("The target block cannot fit at that destination.")
 
@@ -182,7 +204,8 @@ class Solver:
             "blocked_cells": 0,
         }
 
-        if start_state[target_index] == destination:
+        if (start_state[target_index] == destination
+                and all(start_state[i] == pos for i, pos in return_indices.items())):
             stats["target_distance"] = 0
             return self._finish("solved", [], stats, started, 0)
 
@@ -197,13 +220,57 @@ class Solver:
             blockers, blocked_cells = self._path_obstacle_guidance(
                 state, target_index, distances
             )
-            return distance, blockers, blocked_cells
+            # Conservative dependency guidance: among blocks obstructing the
+            # target's best next steps, count other blocks that currently
+            # prevent those blockers from moving into any adjacent valid cell.
+            # This only affects tie-breaking; it never prunes legal states.
+            occupied = 0
+            for i, pos in enumerate(state):
+                occupied |= self.position_masks[i][pos]
+            target_pos = state[target_index]
+            target_distance = distances.get(target_pos)
+            blocker_indices = set()
+            if target_distance is not None and target_distance > 0:
+                for nxt in self.neighbours[target_index][target_pos]:
+                    if distances.get(nxt) != target_distance - 1:
+                        continue
+                    next_mask = self.position_masks[target_index][nxt]
+                    for i, pos in enumerate(state):
+                        if i != target_index and (next_mask & self.position_masks[i][pos]):
+                            blocker_indices.add(i)
+            dependency_pressure = 0
+            for bi in blocker_indices:
+                pos = state[bi]
+                own_mask = self.position_masks[bi][pos]
+                has_clear_move = False
+                secondary = set()
+                for candidate in self.neighbours[bi][pos]:
+                    candidate_mask = self.position_masks[bi][candidate]
+                    collision = candidate_mask & (occupied ^ own_mask)
+                    if not collision:
+                        has_clear_move = True
+                        break
+                    for oi, other_pos in enumerate(state):
+                        if oi != bi and (collision & self.position_masks[oi][other_pos]):
+                            secondary.add(oi)
+                if not has_clear_move:
+                    dependency_pressure += len(secondary) or 1
+            # Each return-to-start block needs at least its Manhattan
+            # displacement in individual moves. Add these lower bounds to the
+            # target distance (the target cannot also have a conflicting
+            # return rule, validated above).
+            return_distance = sum(
+                abs(state[i][0] - required[0]) + abs(state[i][1] - required[1])
+                for i, required in return_indices.items()
+            )
+            return distance + return_distance, blockers, blocked_cells, dependency_pressure
 
-        start_h, start_blockers, start_blocked_cells = guidance(start_state)
+        start_h, start_blockers, start_blocked_cells, start_dependency = guidance(start_state)
         stats.update({
-            "target_distance": start_h,
+            "target_distance": distances[start_state[target_index]],
             "path_blockers": start_blockers,
             "blocked_cells": start_blocked_cells,
+            "dependency_pressure": start_dependency,
         })
 
         parents = {start_state: None}
@@ -218,20 +285,20 @@ class Solver:
         else:
             frontier = []
             heappush(frontier, (start_h, start_blockers, start_blocked_cells,
-                                0, next(serial), start_state))
+                                start_dependency, 0, next(serial), start_state))
             frontier_size = lambda: len(frontier)
 
             def pop_state():
                 while frontier:
-                    _, _, _, queued_cost, _, queued_state = heappop(frontier)
+                    _, _, _, _, queued_cost, _, queued_state = heappop(frontier)
                     if queued_cost == g_score.get(queued_state):
                         return queued_state
                 return None
 
-            def push_state(state, priority, blockers=0, blocked_cells=0):
+            def push_state(state, priority, blockers=0, blocked_cells=0, dependency_pressure=0):
                 # Guidance is calculated by the caller exactly once per
                 # improved state, then passed here for heap ordering.
-                heappush(frontier, (priority, blockers, blocked_cells,
+                heappush(frontier, (priority, blockers, blocked_cells, dependency_pressure,
                                     g_score[state], next(serial), state))
 
         goal_state = None
@@ -245,7 +312,8 @@ class Solver:
             current_cost = g_score[state]
             stats["explored"] += 1
 
-            if state[target_index] == destination:
+            if (state[target_index] == destination
+                    and all(state[i] == pos for i, pos in return_indices.items())):
                 goal_state = state
                 break
 
@@ -254,6 +322,8 @@ class Solver:
                 occupied_mask |= self.position_masks[i][position]
 
             for block_index, (x, y) in enumerate(state):
+                if block_index in frozen_indices:
+                    continue
                 for new_position in self.neighbours[block_index][(x, y)]:
                     if not self._valid_move(state, block_index, new_position,
                                             occupied_mask):
@@ -271,12 +341,12 @@ class Solver:
                     parents[next_state] = (state, move)
 
                     if algorithm == "astar":
-                        h, blockers, blocked_cells = guidance(next_state)
+                        h, blockers, blocked_cells, dependency_pressure = guidance(next_state)
                         # Primary key remains the admissible A* score. The
                         # obstacle terms only break ties between equally
                         # promising states; they never prune a state.
                         push_state(next_state, tentative_cost + h,
-                                   blockers, blocked_cells)
+                                   blockers, blocked_cells, dependency_pressure)
                     else:
                         push_state(next_state, 0)
 
@@ -291,19 +361,21 @@ class Solver:
                 elapsed = monotonic() - started
                 stats["elapsed"] = elapsed
                 stats["states_per_second"] = stats["explored"] / max(elapsed, 1e-9)
-                h, blockers, blocked_cells = guidance(state)
-                stats["target_distance"] = h
+                h, blockers, blocked_cells, dependency_pressure = guidance(state)
+                stats["target_distance"] = distances[state[target_index]]
                 stats["path_blockers"] = blockers
                 stats["blocked_cells"] = blocked_cells
+                stats["dependency_pressure"] = dependency_pressure
                 progress_callback(dict(stats))
 
         if goal_state is None:
             return self._finish("no_solution", None, stats, started, 0)
 
-        final_distance, final_blockers, final_blocked_cells = guidance(goal_state)
-        stats["target_distance"] = final_distance
+        final_distance, final_blockers, final_blocked_cells, final_dependency = guidance(goal_state)
+        stats["target_distance"] = distances[goal_state[target_index]]
         stats["path_blockers"] = final_blockers
         stats["blocked_cells"] = final_blocked_cells
+        stats["dependency_pressure"] = final_dependency
 
         moves = []
         current = goal_state

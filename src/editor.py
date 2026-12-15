@@ -43,6 +43,10 @@ class Editor:
         self.solver_progress_lock = threading.Lock()
         self.solver_progress_latest = None
         self.solve_remove_mode = False
+        self.solve_rule_mode = None  # None, "freeze", or "return"
+        self.frozen_block_ids = set()
+        self.return_block_positions = {}
+        self.solve_scroll = 0
         self.home_dragging_block = False
         self.home_drag_block = None
         self.home_drag_offset = (0, 0)
@@ -82,11 +86,9 @@ class Editor:
         self.container_drag_offset = (0, 0)
 
         self.cell_size = 30
-        self.panel_x = (
-            renderer.margin
-            + board.width * renderer.cell_size
-            + 20
-        )
+        self.panel_x = getattr(renderer, "panel_x", (
+            renderer.margin + board.width * renderer.cell_size + 20
+        ))
 
     def screen_to_grid(self, position):
         mx, my = position
@@ -275,7 +277,7 @@ class Editor:
             self.renderer.height = max(795, self.board.height * self.renderer.cell_size + 2 * self.renderer.margin)
             self.renderer.screen = pygame.display.set_mode((self.renderer.width, self.renderer.height))
         self.screen = self.renderer.screen
-        self.panel_x = self.renderer.margin + self.board.width * self.renderer.cell_size + 20
+        self.panel_x = self.renderer.panel_x
         self.screen_mode = "edit"
 
     def draw_editor_ui(self):
@@ -285,7 +287,7 @@ class Editor:
         panel = pygame.Rect(
             self.panel_x,
             10,
-            self.renderer.sidebar_width - 30,
+            self.renderer.width - self.panel_x - 20,
             self.renderer.height - 20
         )
 
@@ -494,11 +496,7 @@ class Editor:
         self.container_cells.clear()
         self.renderer.resize_for_board()
         self.screen = self.renderer.screen
-        self.panel_x = (
-            self.renderer.margin
-            + self.board.width * self.renderer.cell_size
-            + 20
-        )
+        self.panel_x = self.renderer.panel_x
 
     def handle_editor_event(self, event):
 
@@ -762,7 +760,7 @@ class Editor:
     def draw_panel_background(self):
         panel = pygame.Rect(
             self.panel_x, 10,
-            self.renderer.sidebar_width - 30,
+            self.renderer.width - self.panel_x - 20,
             self.renderer.height - 20
         )
         pygame.draw.rect(self.screen, (215, 215, 215), panel, border_radius=10)
@@ -777,7 +775,7 @@ class Editor:
         self.screen.blit(subtitle, (self.panel_x + 18, 70))
 
         x = self.panel_x + 18
-        width = self.renderer.sidebar_width - 66
+        width = max(185, self.renderer.width - self.panel_x - 66)
         self.home_buttons = {}
         for label, y in (("LOAD", 125), ("SAVE", 185), ("EDIT", 245), ("SOLVE", 305)):
             rect = pygame.Rect(x, y, width, 42)
@@ -787,130 +785,158 @@ class Editor:
 
     def draw_solve_ui(self):
         self.draw_panel_background()
-        font = pygame.font.SysFont("Arial", 17, bold=True)
-        small = pygame.font.SysFont("Arial", 14)
+        font = pygame.font.SysFont("Arial", 19, bold=True)
+        small = pygame.font.SysFont("Arial", 15)
+        panel_right = self.renderer.width - 25
+        button_width = max(190, min(300, panel_right - self.panel_x - 30))
 
         def write(text, x, y, color=(35, 35, 35), use_font=small):
-            self.screen.blit(use_font.render(text, True, color), (x, y))
+            surface = use_font.render(str(text), True, color)
+            self.screen.blit(surface, (x, y))
 
-        x = self.panel_x + 15
+        x = self.panel_x + 18
         write("SOLVE PUZZLE", x, 20, use_font=font)
+        write("STEP 1 — SELECT TARGET" if self.solve_stage == "target"
+              else "STEP 2 — SELECT DESTINATION", x, 62, (35, 100, 55), font)
+        write("Click the block you want to move." if self.solve_stage == "target"
+              else "Click the destination anchor cell.", x, 92)
+        write(f"Target: {self.solve_target.block_id if self.solve_target else 'not selected'}", x, 125)
+        write(f"Destination: {self.solve_destination if self.solve_destination else 'not selected'}", x, 150)
 
-        if self.solve_stage == "target":
-            write("STEP 1", x, 65, (35, 100, 55), font)
-            write("Click the block you want to move.", x, 95)
-        else:
-            write("STEP 2", x, 65, (35, 100, 55), font)
-            write("Click the destination cell.", x, 95)
-            write("This is the block's top-left anchor.", x, 117)
-
-        if self.solve_target is None:
-            write("Target: not selected", x, 155)
-        else:
-            write(f"Target: Block {self.solve_target.block_id}", x, 155)
-
-        if self.solve_destination is None:
-            destination_text = "Destination: not selected"
-        else:
-            destination_text = f"Destination: {self.solve_destination}"
-        write(destination_text, x, 180)
-
-        self.find_route_rect = pygame.Rect(x, 220, 185, 36)
-        self.draw_button(
-            self.find_route_rect,
-            "SEARCHING..." if self.solver_running else "FIND ROUTE",
-            (120, 120, 120) if self.solver_running else ((35, 130, 75) if self.solve_target and self.solve_destination else (120, 120, 120))
-        )
+        self.find_route_rect = pygame.Rect(x, 190, button_width, 36)
+        self.draw_button(self.find_route_rect,
+                         "SEARCHING..." if self.solver_running else "FIND ROUTE",
+                         (120, 120, 120) if self.solver_running else
+                         ((35, 130, 75) if self.solve_target and self.solve_destination else (120, 120, 120)))
         self.find_route_rect_active = bool(self.solve_target and self.solve_destination) and not self.solver_running
 
-        self.execute_route_rect = pygame.Rect(x, 270, 185, 36)
-        self.draw_button(
-            self.execute_route_rect,
-            "EXECUTE ROUTE",
-            (55, 100, 160) if self.solution and not self.executing else (120, 120, 120)
-        )
+        self.execute_route_rect = pygame.Rect(x, 235, button_width, 36)
+        self.draw_button(self.execute_route_rect, "EXECUTE ROUTE",
+                         (55, 100, 160) if self.solution and not self.executing else (120, 120, 120))
         self.execute_route_rect_active = bool(self.solution) and not self.executing
 
-        self.cancel_solve_rect = pygame.Rect(x, 320, 185, 32)
-        self.draw_button(
-            self.cancel_solve_rect,
-            "CANCEL SEARCH" if self.solver_running else "CLEAR / RESET",
-            (150, 85, 45) if self.solver_running else (85, 85, 85)
-        )
+        self.cancel_solve_rect = pygame.Rect(x, 280, button_width, 34)
+        self.draw_button(self.cancel_solve_rect,
+                         "CANCEL SEARCH" if self.solver_running else "CLEAR / RESET",
+                         (150, 85, 45) if self.solver_running else (85, 85, 85))
 
-        self.remove_blocks_rect = pygame.Rect(x, 365, 185, 32)
-        self.draw_button(
-            self.remove_blocks_rect,
-            "DONE REMOVING" if self.solve_remove_mode else "REMOVE BLOCKS",
-            (150, 85, 45) if self.solve_remove_mode else (85, 85, 85)
-        )
+        self.remove_blocks_rect = pygame.Rect(x, 322, button_width, 34)
+        self.draw_button(self.remove_blocks_rect,
+                         "DONE REMOVING" if self.solve_remove_mode else "REMOVE BLOCKS",
+                         (150, 85, 45) if self.solve_remove_mode else (85, 85, 85))
 
-        write("RESULT", x, 410, use_font=font)
-        for i, line in enumerate(self.solve_message.split("\n")[:2]):
-            write(line[:31], x, 440 + i * 19,
-                  (35, 100, 55) if self.solution else (65, 65, 65))
+        self.block_rules_rect = pygame.Rect(x, 364, button_width, 34)
+        self.draw_button(self.block_rules_rect,
+                         "DONE SETTING RULES" if self.solve_rule_mode else "BLOCK RULES",
+                         (55, 100, 150) if self.solve_rule_mode else (85, 85, 85))
 
+        sub_width = max(150, (button_width - 10) // 2)
+        self.freeze_rule_rect = pygame.Rect(x, 406, sub_width, 34)
+        self.return_rule_rect = pygame.Rect(x + sub_width + 10, 406, sub_width, 34)
+        self.draw_button(self.freeze_rule_rect, "FREEZE BLOCK",
+                         (45, 115, 165) if self.solve_rule_mode == "freeze" else (100, 100, 100))
+        self.draw_button(self.return_rule_rect, "RETURN TO START",
+                         (165, 115, 45) if self.solve_rule_mode == "return" else (100, 100, 100))
+
+        write(f"Frozen blocks: {len(self.frozen_block_ids)}", x, 450)
+        write(f"Must return: {len(self.return_block_positions)}", x + 180, 450)
+        write("Select a rule, then click blocks on the board." if self.solve_rule_mode
+              else "Block rules remain active for this solve session.", x, 472,
+              (65, 85, 105))
+
+        write("RESULT", x, 510, use_font=font)
+        msg_color = (35, 100, 55) if self.solution else (65, 65, 65)
+        message_lines = self.solve_message.splitlines() or [""]
+        for i, line in enumerate(message_lines[:2]):
+            write(line[:100], x, 538 + i * 19, msg_color)
+
+        stats_y = 580
         if self.solver_stats:
             stats = self.solver_stats
-            write(f"Algorithm: {stats.get('algorithm', 'A*').upper()}", x, 485)
-            write(f"Explored: {stats.get('explored', 0):,}   Found: {stats.get('discovered', 0):,}", x, 505)
-            write(f"Frontier: {stats.get('frontier', 0):,}", x, 525)
-            write(f"Speed: {stats.get('states_per_second', 0):,.0f} states/sec", x, 545)
-            write(f"Elapsed: {stats.get('elapsed', 0):.2f}s", x, 565)
-            write(f"Target distance: {stats.get('target_distance', 0)}", x, 585)
-            write(f"Path blockers: {stats.get('path_blockers', 0)}  Cells: {stats.get('blocked_cells', 0)}", x, 605)
+            stat_lines = [
+                f"Algorithm: {stats.get('algorithm', 'A*').upper()}",
+                f"Explored: {stats.get('explored', 0):,}    Discovered: {stats.get('discovered', 0):,}",
+                f"Frontier: {stats.get('frontier', 0):,}    Speed: {stats.get('states_per_second', 0):,.0f}/sec",
+                f"Elapsed: {stats.get('elapsed', 0):.2f}s    Target distance: {stats.get('target_distance', 0)}",
+                f"Path blockers: {stats.get('path_blockers', 0)}    Dependency pressure: {stats.get('dependency_pressure', 0)}",
+            ]
+            for i, line in enumerate(stat_lines):
+                write(line, x, stats_y + i * 20)
+            stats_y += len(stat_lines) * 20 + 8
 
-        if self.solution:
-            route_y = 635 if self.solver_stats else 500
-            write(f"Moves: {len(self.solution)}", x, route_y)
-            write("Route preview:", x, route_y + 24)
-            for i, move in enumerate(self.solution[:5]):
-                block_id, old_pos, new_pos = move
-                write(f"{i + 1}. B{block_id}: {old_pos} -> {new_pos}", x, route_y + 49 + i * 19)
-            if len(self.solution) > 5:
-                write(f"...and {len(self.solution) - 5} more", x, route_y + 49 + 5 * 19)
-
-        self.back_button_rect = pygame.Rect(
-            x, self.renderer.height - 55, 185, 32
-        )
+        # The route preview is clipped and scrollable so long solutions never
+        # push controls off-screen or disappear below the window.
+        self.route_view_rect = pygame.Rect(x, stats_y, panel_right - x, max(40, self.renderer.height - stats_y - 72))
+        pygame.draw.rect(self.screen, (205, 205, 205), self.route_view_rect, border_radius=5)
+        old_clip = self.screen.get_clip()
+        self.screen.set_clip(self.route_view_rect)
+        route_lines = []
+        if self.solution is not None:
+            route_lines.append(f"Route preview — {len(self.solution)} moves")
+            route_lines.extend(
+                f"{i + 1}. Block {bid}: {old} -> {new}"
+                for i, (bid, old, new) in enumerate(self.solution)
+            )
+        elif self.solver_running:
+            route_lines.append("Searching for a route...")
+        else:
+            route_lines.append("No route preview yet.")
+        line_height = 21
+        max_scroll = max(0, len(route_lines) * line_height - self.route_view_rect.height)
+        self.solve_scroll = max(0, min(self.solve_scroll, max_scroll))
+        for i, line in enumerate(route_lines):
+            write(line, x + 10, stats_y + 8 + i * line_height - self.solve_scroll)
+        self.screen.set_clip(old_clip)
+        self.back_button_rect = pygame.Rect(x, self.renderer.height - 48, button_width, 32)
         self.draw_button(self.back_button_rect, "BACK TO MENU")
 
-        # Outline the target block.
+        # Visual markers for block rules.
+        for block in self.board.blocks:
+            if block.block_id in self.frozen_block_ids:
+                color = (35, 105, 190)
+                width = 4
+            elif block.block_id in self.return_block_positions:
+                color = (205, 125, 30)
+                width = 4
+                start_x, start_y = self.return_block_positions[block.block_id]
+                for ox, oy in block.shape:
+                    goal_rect = pygame.Rect(
+                        self.renderer.margin + (start_x + ox) * self.renderer.cell_size + 5,
+                        self.renderer.margin + (start_y + oy) * self.renderer.cell_size + 5,
+                        self.renderer.cell_size - 10, self.renderer.cell_size - 10)
+                    pygame.draw.rect(self.screen, (205, 125, 30), goal_rect, 2, border_radius=5)
+            else:
+                continue
+            for cx, cy in block.get_cells():
+                rect = pygame.Rect(self.renderer.margin + cx * self.renderer.cell_size + 2,
+                                   self.renderer.margin + cy * self.renderer.cell_size + 2,
+                                   self.renderer.cell_size - 4, self.renderer.cell_size - 4)
+                pygame.draw.rect(self.screen, color, rect, width, border_radius=7)
+
         if self.solve_target is not None:
             for cell_x, cell_y in self.solve_target.get_cells():
-                rect = pygame.Rect(
-                    self.renderer.margin + cell_x * self.renderer.cell_size + 2,
-                    self.renderer.margin + cell_y * self.renderer.cell_size + 2,
-                    self.renderer.cell_size - 4,
-                    self.renderer.cell_size - 4
-                )
+                rect = pygame.Rect(self.renderer.margin + cell_x * self.renderer.cell_size + 2,
+                                   self.renderer.margin + cell_y * self.renderer.cell_size + 2,
+                                   self.renderer.cell_size - 4, self.renderer.cell_size - 4)
                 pygame.draw.rect(self.screen, (20, 20, 20), rect, 3, border_radius=8)
 
-        # Show the chosen destination as a translucent-style outline.
         if self.solve_target is not None and self.solve_destination is not None:
             dx, dy = self.solve_destination
             for ox, oy in self.solve_target.shape:
-                rect = pygame.Rect(
-                    self.renderer.margin + (dx + ox) * self.renderer.cell_size + 4,
-                    self.renderer.margin + (dy + oy) * self.renderer.cell_size + 4,
-                    self.renderer.cell_size - 8,
-                    self.renderer.cell_size - 8
-                )
+                rect = pygame.Rect(self.renderer.margin + (dx + ox) * self.renderer.cell_size + 4,
+                                   self.renderer.margin + (dy + oy) * self.renderer.cell_size + 4,
+                                   self.renderer.cell_size - 8, self.renderer.cell_size - 8)
                 pygame.draw.rect(self.screen, (35, 150, 75), rect, 3, border_radius=6)
 
-        # While choosing a destination, preview the block under the mouse.
         if self.solve_stage == "destination" and self.solve_target is not None:
             gx, gy = self.screen_to_grid(pygame.mouse.get_pos())
             if 0 <= gx < self.board.width and 0 <= gy < self.board.height:
                 for ox, oy in self.solve_target.shape:
                     px, py = gx + ox, gy + oy
                     if 0 <= px < self.board.width and 0 <= py < self.board.height:
-                        rect = pygame.Rect(
-                            self.renderer.margin + px * self.renderer.cell_size + 5,
-                            self.renderer.margin + py * self.renderer.cell_size + 5,
-                            self.renderer.cell_size - 10,
-                            self.renderer.cell_size - 10
-                        )
+                        rect = pygame.Rect(self.renderer.margin + px * self.renderer.cell_size + 5,
+                                           self.renderer.margin + py * self.renderer.cell_size + 5,
+                                           self.renderer.cell_size - 10, self.renderer.cell_size - 10)
                         pygame.draw.rect(self.screen, (35, 130, 75), rect, 2, border_radius=5)
 
     def draw_ui(self):
@@ -937,6 +963,10 @@ class Editor:
         self.executing = False
         self.execution_index = 0
         self.solve_remove_mode = False
+        self.solve_rule_mode = None
+        self.frozen_block_ids.clear()
+        self.return_block_positions.clear()
+        self.solve_scroll = 0
         self.solver_stats = None
 
     def calculate_route(self):
@@ -959,10 +989,13 @@ class Editor:
         with self.solver_progress_lock:
             self.solver_progress_latest = None
         self.solution = None
+        self.solve_scroll = 0
         self.solve_message = "Searching without a fixed state limit..."
         target = self.solve_target
         destination = self.solve_destination
         cancel_event = self.solver_cancel_event
+        frozen_ids_snapshot = set(self.frozen_block_ids)
+        return_positions_snapshot = dict(self.return_block_positions)
 
         def worker():
             try:
@@ -979,7 +1012,9 @@ class Editor:
                     max_states=None,
                     algorithm="astar",
                     cancel_event=cancel_event,
-                    progress_callback=report_progress
+                    progress_callback=report_progress,
+                    frozen_block_ids=frozen_ids_snapshot,
+                    return_positions=return_positions_snapshot
                 )
                 self.solver_result_queue.put(("done", result))
             except Exception as error:
@@ -1107,6 +1142,8 @@ class Editor:
             return
         if self.remove_blocks_rect.collidepoint(event.pos):
             self.solve_remove_mode = not self.solve_remove_mode
+            if self.solve_remove_mode:
+                self.solve_rule_mode = None
             self.solve_message = (
                 "Click blocks to remove them. Select DONE REMOVING when finished."
                 if self.solve_remove_mode
@@ -1119,18 +1156,63 @@ class Editor:
                 self.solve_stage = "target"
             return
 
+        # Block-rule controls: select a rule, then click one or more blocks.
+        if self.block_rules_rect.collidepoint(event.pos):
+            self.solve_remove_mode = False
+            self.solve_rule_mode = None if self.solve_rule_mode else "freeze"
+            self.solve_message = "Choose FREEZE BLOCK or RETURN TO START." if self.solve_rule_mode else "Block-rule selection closed."
+            return
+        if self.freeze_rule_rect.collidepoint(event.pos):
+            self.solve_rule_mode = None if self.solve_rule_mode == "freeze" else "freeze"
+            self.solve_message = "Click blocks to freeze/unfreeze them." if self.solve_rule_mode else "Freeze selection finished."
+            return
+        if self.return_rule_rect.collidepoint(event.pos):
+            self.solve_rule_mode = None if self.solve_rule_mode == "return" else "return"
+            self.solve_message = "Click blocks that must return to their original positions." if self.solve_rule_mode else "Return-to-start selection finished."
+            return
+
         # In removal mode, clicking a block removes it from the puzzle.
         if self.solve_remove_mode:
             gx, gy = self.screen_to_grid(event.pos)
             block = self.get_block_at(gx, gy)
             if block is not None:
                 self.board.blocks.remove(block)
+                self.frozen_block_ids.discard(block.block_id)
+                self.return_block_positions.pop(block.block_id, None)
                 if block is self.solve_target:
                     self.solve_target = None
                 self.solve_destination = None
                 self.solution = None
                 self.solve_stage = "target"
                 self.solve_message = f"Block {block.block_id} removed. Click another block or finish removing."
+            return
+
+        if self.solve_rule_mode:
+            gx, gy = self.screen_to_grid(event.pos)
+            block = self.get_block_at(gx, gy)
+            if block is None:
+                self.solve_message = "Click directly on a block to apply the selected rule."
+                return
+            block_id = block.block_id
+            if self.solve_rule_mode == "freeze":
+                if block_id in self.frozen_block_ids:
+                    self.frozen_block_ids.remove(block_id)
+                    self.solve_message = f"Block {block_id} is no longer frozen."
+                else:
+                    self.frozen_block_ids.add(block_id)
+                    self.return_block_positions.pop(block_id, None)
+                    self.solve_message = f"Block {block_id} is frozen in place."
+            else:
+                if block_id in self.return_block_positions:
+                    self.return_block_positions.pop(block_id)
+                    self.solve_message = f"Block {block_id} no longer has a return rule."
+                else:
+                    self.return_block_positions[block_id] = (block.x, block.y)
+                    self.frozen_block_ids.discard(block_id)
+                    self.solve_message = f"Block {block_id} must finish at ({block.x}, {block.y})."
+            self.solution = None
+            self.solve_destination = None
+            self.solve_stage = "target"
             return
 
         # The board is the input: first click chooses a block, second chooses
@@ -1142,6 +1224,9 @@ class Editor:
         if self.solve_stage == "target":
             block = self.get_block_at(gx, gy)
             if block is not None:
+                if block.block_id in self.frozen_block_ids:
+                    self.solve_message = f"Block {block.block_id} is frozen. Choose another target."
+                    return
                 self.solve_target = block
                 self.solve_destination = None
                 self.solution = None
@@ -1157,6 +1242,15 @@ class Editor:
             self.solve_message = f"Destination selected: ({gx}, {gy}). Find the route."
 
     def handle_event(self, event):
+        if event.type == pygame.VIDEORESIZE:
+            self.renderer.resize_for_board()
+            self.screen = self.renderer.screen
+            self.panel_x = self.renderer.panel_x
+            return
+        if event.type == pygame.MOUSEWHEEL and self.screen_mode == "solve":
+            if hasattr(self, "route_view_rect") and self.route_view_rect.collidepoint(pygame.mouse.get_pos()):
+                self.solve_scroll = max(0, self.solve_scroll - event.y * 60)
+            return
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
             if self.screen_mode in ("edit", "edit_setup", "solve"):
                 if not self.solver_running:
