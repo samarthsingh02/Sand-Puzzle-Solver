@@ -140,7 +140,7 @@ class Editor:
             surface = font.render(text, True, (35, 35, 35))
             self.screen.blit(surface, (self.panel_x + 10, y))
 
-        heading("SHAPE DESIGNER", 25)
+        heading("SHAPE DESIGNER", 10)
 
         # Editing mode buttons
         mode_buttons = [
@@ -165,7 +165,7 @@ class Editor:
 
         # Shape grid
         grid_x = self.panel_x + 20
-        grid_y = 65
+        grid_y = 85
         cell = self.cell_size
 
         for y in range(self.shape_size):
