@@ -8,6 +8,7 @@ class Editor:
         self.board = board
         self.renderer = renderer
         self.screen = renderer.screen
+        self.mode = "select"
 
         # Shape designer
         self.shape_size = 5
@@ -140,6 +141,27 @@ class Editor:
             self.screen.blit(surface, (self.panel_x + 10, y))
 
         heading("SHAPE DESIGNER", 25)
+
+        # Editing mode buttons
+        mode_buttons = [
+            ("select", "SELECT", 68),
+            ("wall", "WALL", 68),
+            ("board", "BOARD", 80)
+        ]
+
+        button_x = self.panel_x + 10
+
+        for mode, label, width in mode_buttons:
+            rect = pygame.Rect(button_x, 48, width, 28)
+
+            color = (
+                (35, 130, 75)
+                if self.mode == mode
+                else (75, 75, 75)
+            )
+
+            self.draw_button(rect, label, color)
+            button_x += width + 5
 
         # Shape grid
         grid_x = self.panel_x + 20
@@ -302,9 +324,28 @@ class Editor:
 
             mx, my = event.pos
 
+            # Editing mode selection
+            if event.button == 1:
+                mode_buttons = [
+                    ("select", 68),
+                    ("wall", 68),
+                    ("board", 80)
+                ]
+
+                button_x = self.panel_x + 10
+
+                for mode, width in mode_buttons:
+                    rect = pygame.Rect(button_x, 48, width, 28)
+
+                    if rect.collidepoint(event.pos):
+                        self.mode = mode
+                        return
+
+                    button_x += width + 5
+
             # Shape grid
             grid_x = self.panel_x + 20
-            grid_y = 65
+            grid_y = 85
 
             if (
                 event.button == 1
@@ -361,17 +402,35 @@ class Editor:
             # Board interaction
             if event.button == 1:
                 x, y = self.screen_to_grid(event.pos)
-                block = self.get_block_at(x, y)
 
-                if block:
-                    self.selected_block = block
-                    self.dragging_block = True
-                    self.drag_offset = (
-                        x - block.x,
-                        y - block.y
-                    )
+                if not (0 <= x < self.board.width and
+                        0 <= y < self.board.height):
+                    return
 
-            elif event.button == 3:
+                if self.mode == "wall":
+                    if (x, y) in self.board.walls:
+                        self.board.remove_wall(x, y)
+                    else:
+                        self.board.add_wall(x, y)
+
+                    return
+
+                if self.mode == "board":
+                    self.board.toggle_cell(x, y)
+                    return
+
+                if self.mode == "select":
+                    block = self.get_block_at(x, y)
+
+                    if block:
+                        self.selected_block = block
+                        self.dragging_block = True
+                        self.drag_offset = (
+                            x - block.x,
+                            y - block.y
+                        )
+
+            elif event.button == 3 and self.mode == "select":
                 x, y = self.screen_to_grid(event.pos)
                 block = self.get_block_at(x, y)
 
@@ -380,6 +439,7 @@ class Editor:
 
                     if block == self.selected_block:
                         self.selected_block = None
+
 
         elif event.type == pygame.MOUSEBUTTONUP:
             if event.button == 1:
