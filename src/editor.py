@@ -37,6 +37,8 @@ class Editor:
         self.solver_running = False
         self.solver_started_at = 0.0
         self.solver_result_queue = queue.Queue()
+        self.solver_cancel_event = None
+        self.solver_stats = None
         self.solve_remove_mode = False
         self.home_dragging_block = False
         self.home_drag_block = None
@@ -827,7 +829,11 @@ class Editor:
         self.execute_route_rect_active = bool(self.solution) and not self.executing
 
         self.cancel_solve_rect = pygame.Rect(x, 320, 185, 32)
-        self.draw_button(self.cancel_solve_rect, "CLEAR / RESET", (85, 85, 85))
+        self.draw_button(
+            self.cancel_solve_rect,
+            "CANCEL SEARCH" if self.solver_running else "CLEAR / RESET",
+            (150, 85, 45) if self.solver_running else (85, 85, 85)
+        )
 
         self.remove_blocks_rect = pygame.Rect(x, 365, 185, 32)
         self.draw_button(
@@ -837,18 +843,27 @@ class Editor:
         )
 
         write("RESULT", x, 410, use_font=font)
-        for i, line in enumerate(self.solve_message.split("\n")[:3]):
-            write(line[:30], x, 440 + i * 19,
+        for i, line in enumerate(self.solve_message.split("\n")[:2]):
+            write(line[:31], x, 440 + i * 19,
                   (35, 100, 55) if self.solution else (65, 65, 65))
 
+        if self.solver_stats:
+            stats = self.solver_stats
+            write(f"Algorithm: {stats.get('algorithm', 'A*').upper()}", x, 485)
+            write(f"Explored: {stats.get('explored', 0):,}   Found: {stats.get('discovered', 0):,}", x, 505)
+            write(f"Frontier: {stats.get('frontier', 0):,}", x, 525)
+            write(f"Speed: {stats.get('states_per_second', 0):,.0f} states/sec", x, 545)
+            write(f"Elapsed: {stats.get('elapsed', 0):.2f}s", x, 565)
+
         if self.solution:
-            write(f"Moves: {len(self.solution)}", x, 500)
-            write("Route preview:", x, 525)
-            for i, move in enumerate(self.solution[:8]):
+            route_y = 590 if self.solver_stats else 500
+            write(f"Moves: {len(self.solution)}", x, route_y)
+            write("Route preview:", x, route_y + 24)
+            for i, move in enumerate(self.solution[:5]):
                 block_id, old_pos, new_pos = move
-                write(f"{i + 1}. B{block_id}: {old_pos} -> {new_pos}", x, 550 + i * 19)
-            if len(self.solution) > 8:
-                write(f"...and {len(self.solution) - 8} more", x, 550 + 8 * 19)
+                write(f"{i + 1}. B{block_id}: {old_pos} -> {new_pos}", x, route_y + 49 + i * 19)
+            if len(self.solution) > 5:
+                write(f"...and {len(self.solution) - 5} more", x, route_y + 49 + 5 * 19)
 
         self.back_button_rect = pygame.Rect(
             x, self.renderer.height - 55, 185, 32
@@ -917,6 +932,7 @@ class Editor:
         self.executing = False
         self.execution_index = 0
         self.solve_remove_mode = False
+        self.solver_stats = None
 
     def calculate_route(self):
         if self.solver_running:
@@ -928,19 +944,34 @@ class Editor:
             self.solve_message = "Click a destination cell first."
             return
 
-        # Run the search away from Pygame's event loop so the window remains responsive.
         self.solver_running = True
         self.solver_started_at = time.monotonic()
+        self.solver_cancel_event = threading.Event()
+        self.solver_stats = {
+            "algorithm": "astar", "explored": 0, "discovered": 1,
+            "frontier": 1, "elapsed": 0.0, "states_per_second": 0.0
+        }
         self.solution = None
-        self.solve_message = "Searching... 0.0 seconds elapsed"
+        self.solve_message = "A* searching..."
         target = self.solve_target
         destination = self.solve_destination
+        cancel_event = self.solver_cancel_event
 
         def worker():
             try:
                 solver = Solver(self.board)
-                result = solver.solve(target, destination)
-                self.solver_result_queue.put(("success", result))
+
+                def report_progress(stats):
+                    self.solver_result_queue.put(("progress", stats))
+
+                result = solver.solve_detailed(
+                    target, destination,
+                    max_states=500000,
+                    algorithm="astar",
+                    cancel_event=cancel_event,
+                    progress_callback=report_progress
+                )
+                self.solver_result_queue.put(("done", result))
             except Exception as error:
                 self.solver_result_queue.put(("error", str(error)))
 
@@ -949,25 +980,59 @@ class Editor:
     def poll_solver(self):
         if not self.solver_running:
             return
-        try:
-            result_type, result = self.solver_result_queue.get_nowait()
-        except queue.Empty:
+
+        latest_progress = None
+        completed = None
+        while True:
+            try:
+                message_type, payload = self.solver_result_queue.get_nowait()
+            except queue.Empty:
+                break
+
+            if message_type == "progress":
+                latest_progress = payload
+            elif message_type in ("done", "error"):
+                completed = (message_type, payload)
+
+        if latest_progress is not None:
+            self.solver_stats = latest_progress
+
+        if completed is None:
             elapsed = time.monotonic() - self.solver_started_at
-            self.solve_message = f"Searching... {elapsed:.1f} seconds elapsed"
+            if self.solver_stats is not None:
+                self.solver_stats["elapsed"] = elapsed
+            stats = self.solver_stats or {}
+            self.solve_message = (
+                f"Searching... {elapsed:.1f}s\n"
+                f"Explored: {stats.get('explored', 0):,}"
+            )
             return
 
+        message_type, payload = completed
         self.solver_running = False
-        if result_type == "error":
+        self.solver_cancel_event = None
+
+        if message_type == "error":
             self.solution = None
-            self.solve_message = f"Solver error: {result}"
-        else:
-            self.solution = result
-            if result is None:
-                self.solve_message = "No route found, or search limit reached."
-            elif not result:
-                self.solve_message = "Block is already at destination."
-            else:
-                self.solve_message = f"Route found in {time.monotonic() - self.solver_started_at:.1f}s. Board unchanged."
+            self.solve_message = f"Solver error: {payload}"
+            return
+
+        result = payload
+        self.solver_stats = result["stats"]
+        status = result["status"]
+        self.solution = result["moves"] if status == "solved" else None
+
+        if status == "solved":
+            self.solve_message = (
+                "Route found. Board unchanged."
+                if self.solution else "Block is already at destination."
+            )
+        elif status == "no_solution":
+            self.solve_message = "No route exists. Search exhausted."
+        elif status == "limit_reached":
+            self.solve_message = "Search limit reached. No conclusion yet."
+        elif status == "cancelled":
+            self.solve_message = "Search cancelled by user."
 
     def start_execution(self):
         if not self.solution or self.executing:
@@ -1016,6 +1081,10 @@ class Editor:
                 self.executing = False
             return
         if self.solver_running:
+            if self.cancel_solve_rect.collidepoint(event.pos):
+                if self.solver_cancel_event is not None:
+                    self.solver_cancel_event.set()
+                    self.solve_message = "Cancelling search..."
             return
         if self.find_route_rect.collidepoint(event.pos):
             if self.find_route_rect_active:
